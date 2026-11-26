@@ -1,7 +1,9 @@
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::thread;
 
 use dfine::{Dictionary, PACK_FILENAME};
 use flate2::{Compression, write::GzEncoder};
@@ -207,4 +209,73 @@ fn clean_install_and_failed_update() {
             .success()
     );
     assert!(text(command().arg("bank").output().unwrap()).contains("watercourse"));
+}
+
+#[test]
+fn download_shows_size_and_waits_for_consent_before_get() {
+    let tmp = tempdir().unwrap();
+    let source = sample(tmp.path());
+    let mut zip = GzEncoder::new(Vec::new(), Compression::fast());
+    zip.write_all(&fs::read(&source).unwrap()).unwrap();
+    let bytes = zip.finish().unwrap();
+    let size = bytes.len();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/english.sqlite3.gz",
+        listener.local_addr().unwrap()
+    );
+    let server = thread::spawn(move || {
+        for method in ["HEAD", "HEAD", "GET"] {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(&conn).lines().map(Result::unwrap);
+            let first = request.next().unwrap();
+            assert!(
+                first.starts_with(&format!("{method} /english.sqlite3.gz ")),
+                "{first}"
+            );
+            for line in request {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            if method == "GET" {
+                conn.write_all(&bytes).unwrap();
+            }
+        }
+    });
+    let data = tmp.path().join("data");
+    let install = |answer: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_dfine"))
+            .args(["--install", &url])
+            .env("XDG_DATA_HOME", &data)
+            .env("NO_PROXY", "127.0.0.1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(answer).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let declined = install(b"\n");
+    assert_eq!(declined.status.code(), Some(1));
+    assert!(
+        String::from_utf8(declined.stderr)
+            .unwrap()
+            .contains(&format!("{size} bytes"))
+    );
+    assert!(!data.exists());
+    let accepted = install(b"yes\n");
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+    assert!(text(cli(&data.join("dfine").join(PACK_FILENAME), &["bank"])).contains("watercourse"));
+    server.join().unwrap();
 }

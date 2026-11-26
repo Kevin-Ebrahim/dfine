@@ -29,9 +29,9 @@ struct Args {
     /// Read this SQLite dictionary.
     #[arg(short, long, value_name = "PATH", conflicts_with = "install")]
     dictionary: Option<PathBuf>,
-    /// Install a local dictionary pack (.sqlite3 or .sqlite3.gz).
-    #[arg(long, value_name = "PACK", conflicts_with_all = ["word", "info"])]
-    install: Option<PathBuf>,
+    /// Install the English dictionary, or supply a pack file or URL.
+    #[arg(long, num_args = 0..=1, value_name = "PATH|URL", conflicts_with_all = ["word", "info"])]
+    install: Option<Option<PathBuf>>,
     /// Show the active dictionary, snapshot and attribution.
     #[arg(long, conflicts_with = "word")]
     info: bool,
@@ -39,7 +39,10 @@ struct Args {
 
 fn run(args: Args) -> Result<ExitCode> {
     if let Some(source) = args.install {
-        let path = storage::install(&source)?;
+        let Some(path) = storage::install(source.as_deref())? else {
+            eprintln!("Installation cancelled.");
+            return Ok(ExitCode::from(1));
+        };
         writeln!(io::stdout().lock(), "Installed {}", path.display())?;
         return Ok(ExitCode::SUCCESS);
     }

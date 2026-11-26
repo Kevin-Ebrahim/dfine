@@ -27,14 +27,16 @@ Exact spelling takes priority, so `Polish` and `polish` open different entries. 
 
 ## Install a dictionary pack
 
-With a prepared SQLite or gzipped SQLite pack, install the command and the data once.
+Install the command and a prepared SQLite or gzipped SQLite pack.
 
 ```sh
 cargo install --path . --locked --bin dfine
-dfine --install english.sqlite3.gz
+dfine --install ./english.sqlite3.gz
 dfine --info
 dfine bank
 ```
+
+Bare `dfine --install` offers to install `english.sqlite3.gz` or `english.sqlite3` from beside the executable. Otherwise it checks for the GitHub release asset `dictionary-v1/english.sqlite3.gz`. To use a separately hosted pack, pass its HTTP or HTTPS URL to `--install`. The installer shows the size when available and asks before downloading. A local file given explicitly installs immediately.
 
 The installer checks the new pack before replacing the current one. It stores the dictionary in `$XDG_DATA_HOME/dfine/english.sqlite3` (normally `~/.local/share/dfine/english.sqlite3`). For a portable installation, place `english.sqlite3` next to the executable. To select a different pack, use `--dictionary PATH` or set `DFINE_DICTIONARY`. The command-line option takes priority.
 
