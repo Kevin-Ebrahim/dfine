@@ -60,6 +60,49 @@ fn preview_and_full_article_cover_the_same_meanings() {
     assert!(full.contains("Wiktionary") && full.contains("“") && !full.contains("use --all"));
     assert!(text(cli(&pack, &["went"])).contains("simple past of go"));
     assert!(text(cli(&pack, &["on", "the", "fence"])).contains("prepositional phrase"));
+    let dict = Dictionary::open(&pack).unwrap();
+    let went = dict.entry(&dict.exact("went").unwrap().unwrap()).unwrap();
+    let links = dict.related(&went).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].word, "go");
+    assert_eq!(cli(&pack, &["-i", "bank"]).status.code(), Some(2));
+}
+
+#[test]
+fn pronunciation_and_reference_stay_with_their_senses() {
+    let tmp = tempdir().unwrap();
+    let input = tmp.path().join("words.jsonl");
+    let pack = tmp.path().join(PACK_FILENAME);
+    fs::write(&input, r#"{"lang_code":"en","word":"bass","pos":"noun","sounds":[{"ipa":"/beɪs/"}],"senses":[{"glosses":["A low tone."]}]}
+{"lang_code":"en","word":"bass","pos":"noun","sounds":[{"ipa":"/bæs/"}],"senses":[{"glosses":["A fish."]}]}
+{"lang_code":"en","word":"bass","pos":"verb","senses":[{"glosses":["To sing."]}]}
+{"lang_code":"en","word":"basses","pos":"noun","senses":[{"glosses":["Plural."],"form_of":[{"word":"bass"},{"word":"missing"}]}]}
+{"lang_code":"en","word":"accommodate","pos":"verb","senses":[{"glosses":["To make room."]}]}
+{"lang_code":"en","word":"accomodate","pos":"verb","senses":[{"glosses":["Nonstandard spelling."],"tags":["misspelling"],"alt_of":[{"word":"accommodate"}]}]}
+{"lang_code":"en","word":"serendipity","pos":"noun","senses":[{"glosses":["A lucky discovery."]}]}
+"#).unwrap();
+    assert!(build(&input, &pack).status.success());
+    for args in [&["bass"][..], &["--all", "bass"][..]] {
+        let output = text(cli(&pack, args));
+        assert!(output.starts_with("bass\n"));
+        assert!(output.contains("noun  /beɪs/\n  1. A low tone."));
+        assert!(output.contains("noun  /bæs/\n  2. A fish."));
+        assert!(output.contains("verb\n  1. To sing."));
+    }
+    let dict = Dictionary::open(&pack).unwrap();
+    let entry = dict.entry(&dict.exact("basses").unwrap().unwrap()).unwrap();
+    let links = dict.related(&entry).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].word, "bass");
+    assert_eq!(
+        dict.suggestions("accomodte", 5).unwrap()[0].word,
+        "accommodate"
+    );
+    assert_eq!(
+        dict.suggestions("serindipty", 5).unwrap()[0].word,
+        "serendipity"
+    );
+    assert!(text(cli(&pack, &["accomodate"])).starts_with("accomodate\n"));
 }
 
 #[test]

@@ -6,6 +6,7 @@ Look up an English word from your shell, or open a keyboard-driven dictionary to
 dfine bank                 # compact definition
 dfine --all bank | less    # every sense and available examples
 dfine on the fence         # phrases work with or without quotes
+dfine -i went              # open an entry in the reader
 dfine                      # interactive browser
 ```
 
@@ -20,9 +21,9 @@ target/release/dfine -d target/sample.sqlite3 bank
 target/release/dfine -d target/sample.sqlite3
 ```
 
-In the browser, type to search. The arrow keys select a headword and **Enter** opens its entry. Use **↑/↓** or **j/k** to scroll, **PgUp/PgDn** to page, and **Esc** to return to the same search. On narrow terminals the list and entry share the screen. **Esc** in search or **Ctrl+C** anywhere quits.
+Type to search and use **↑/↓** to preview a headword. **Enter** opens the full entry. Scroll with **↑/↓** or **j/k**, or page with **PgUp/PgDn**. An entry such as *went* offers **Enter → go** to follow its base word. **Tab** cycles through additional links. **Esc** returns to the previous reading position or search selection. **q** quits the reader and **Esc** quits search.
 
-Exact spelling takes priority, so `Polish` and `polish` open different entries. A compact entry shows up to two senses for each of the first three parts of speech. The numbers match the full entry. Misspellings can produce suggestions for a single inserted, omitted, replaced or transposed letter.
+Exact spelling takes priority, so `Polish` and `polish` open different entries. A compact entry shows up to two senses for each of the first three parts of speech. Pronunciations appear beside the meanings they apply to. Suggestions prefer standard spellings and can recover some two-letter mistakes in longer words. With `-i`, an unknown word opens the search results so you can edit it or choose a suggestion.
 
 ## Install a dictionary pack
 

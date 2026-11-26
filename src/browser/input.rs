@@ -9,7 +9,16 @@ pub(super) struct Input {
 }
 
 impl Input {
-    pub fn insert(&mut self, text: &str) {
+    pub fn paste(&mut self, text: &str) {
+        let line: String = text
+            .chars()
+            .filter(|ch| !ch.is_control() || ch.is_whitespace())
+            .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
+            .collect();
+        self.insert(&line);
+    }
+
+    fn insert(&mut self, text: &str) {
         self.text.insert_str(self.cursor, text);
         self.cursor += text.len();
     }

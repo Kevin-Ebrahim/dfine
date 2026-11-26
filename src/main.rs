@@ -23,6 +23,9 @@ struct Args {
     /// Print every sense and available usage examples.
     #[arg(short, long, requires = "word")]
     all: bool,
+    /// Open a word in the interactive reader.
+    #[arg(short, long, conflicts_with_all = ["all", "info", "install"])]
+    interactive: bool,
     /// Read this SQLite dictionary.
     #[arg(short, long, value_name = "PATH", conflicts_with = "install")]
     dictionary: Option<PathBuf>,
@@ -41,14 +44,15 @@ fn run(args: Args) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let term = args.word.join(" ");
-    let interactive = !args.info && args.word.is_empty();
+    let interactive = args.interactive || (!args.info && args.word.is_empty());
+    if !args.word.is_empty() {
+        ensure!(!term.trim().is_empty(), "enter a word or phrase");
+    }
     if interactive {
         ensure!(
             io::stdin().is_terminal() && io::stdout().is_terminal(),
             "the browser needs an interactive terminal; use dfine WORD for plain text"
         );
-    } else if !args.info {
-        ensure!(!term.trim().is_empty(), "enter a word or phrase");
     }
     let path = storage::locate(args.dictionary)?;
     let dict = Dictionary::open(&path)?;
@@ -63,13 +67,13 @@ fn run(args: Args) -> Result<ExitCode> {
             DATA_LICENSE
         )?;
     } else if interactive {
-        browser::run(&dict)?;
+        browser::run(&dict, (!args.word.is_empty()).then_some(term.trim()))?;
     } else if let Some(word) = dict.exact(&term)? {
         let entry = dict.entry(&word)?;
         let stdout = io::stdout();
         let mut out = io::BufWriter::new(stdout.lock());
         for line in article::lines(&entry, args.all) {
-            writeln!(out, "{}", line.text)?;
+            writeln!(out, "{line}")?;
         }
         out.flush()?;
     } else {

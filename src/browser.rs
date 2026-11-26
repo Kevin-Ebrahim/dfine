@@ -1,6 +1,7 @@
 mod input;
+mod page;
 
-use std::{io, mem};
+use std::io;
 
 use anyhow::Result;
 use crossterm::event::{
@@ -9,52 +10,54 @@ use crossterm::event::{
 };
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span, Text};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListState, Padding, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+use unicode_width::UnicodeWidthStr;
 
-use crate::article::{self, Kind};
 use dfine::{Dictionary, Headword};
 use input::Input;
 
 const PAGE_SIZE: u16 = 64;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Focus {
-    Search,
-    Entry,
+struct Reader {
+    page: page::Page,
+    links: Vec<Headword>,
+    link_index: usize,
 }
 
 struct Browser<'a> {
     dict: &'a Dictionary,
     input: Input,
-    focus: Focus,
     matches: Vec<Headword>,
     page_starts: Vec<Headword>,
     selection: ListState,
     suggestions: bool,
-    article: Paragraph<'static>,
-    scroll: u16,
-    max_scroll: u16,
-    page_height: u16,
+    preview: Option<page::Page>,
+    readers: Vec<Reader>,
 }
 
 impl<'a> Browser<'a> {
-    fn new(dict: &'a Dictionary) -> Result<Self> {
+    fn new(dict: &'a Dictionary, initial: Option<&str>) -> Result<Self> {
         let mut app = Self {
             dict,
             input: Input::default(),
-            focus: Focus::Search,
             matches: Vec::new(),
             page_starts: Vec::new(),
             selection: ListState::default(),
             suggestions: false,
-            article: Paragraph::default(),
-            scroll: 0,
-            max_scroll: 0,
-            page_height: 1,
+            preview: None,
+            readers: Vec::new(),
         };
+        if let Some(term) = initial {
+            app.input.paste(term);
+        }
         app.search()?;
+        if initial.is_some()
+            && let Some(word) = dict.exact(&app.input.text)?
+        {
+            app.open(&word)?;
+        }
         Ok(app)
     }
 
@@ -73,27 +76,24 @@ impl<'a> Browser<'a> {
     }
 
     fn preview(&mut self) -> Result<()> {
-        self.scroll = 0;
-        self.max_scroll = 0;
-        let Some(index) = self.selection.selected() else {
-            self.article = Paragraph::default();
-            return Ok(());
+        self.preview = match self.selection.selected() {
+            Some(index) => Some(page::Page::new(
+                self.dict.entry(&self.matches[index])?,
+                false,
+            )),
+            None => None,
         };
-        let entry = self.dict.entry(&self.matches[index])?;
-        let lines: Vec<_> = article::lines(&entry, true)
-            .into_iter()
-            .map(|line| {
-                let style = match line.kind {
-                    Kind::Title => Style::new().bold().cyan(),
-                    Kind::Part => Style::new().bold().yellow(),
-                    Kind::Sense => Style::new(),
-                    Kind::Example => Style::new().italic(),
-                    Kind::Note => Style::new().dim(),
-                };
-                Line::styled(line.text, style)
-            })
-            .collect();
-        self.article = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
+        Ok(())
+    }
+
+    fn open(&mut self, word: &Headword) -> Result<()> {
+        let entry = self.dict.entry(word)?;
+        let links = self.dict.related(&entry)?;
+        self.readers.push(Reader {
+            page: page::Page::new(entry, true),
+            links,
+            link_index: 0,
+        });
         Ok(())
     }
 
@@ -134,21 +134,35 @@ impl<'a> Browser<'a> {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Ok(false);
         }
-        if self.focus == Focus::Entry {
+        if let Some(reader) = self.readers.last_mut() {
             match key.code {
-                KeyCode::Esc | KeyCode::Char('/') => self.focus = Focus::Search,
-                KeyCode::Char('q') => return Ok(false),
-                KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
-                KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(self.page_height),
-                KeyCode::PageDown | KeyCode::Char(' ') => {
-                    self.scroll = self.scroll.saturating_add(self.page_height)
+                KeyCode::Esc => {
+                    self.readers.pop();
                 }
-                KeyCode::Home => self.scroll = 0,
-                KeyCode::End => self.scroll = self.max_scroll,
+                KeyCode::Char('/') => self.readers.clear(),
+                KeyCode::Char('q') => return Ok(false),
+                KeyCode::Enter => {
+                    if let Some(word) = reader.links.get(reader.link_index).cloned() {
+                        self.open(&word)?;
+                    }
+                }
+                KeyCode::Tab if !reader.links.is_empty() => {
+                    reader.link_index = (reader.link_index + 1) % reader.links.len()
+                }
+                KeyCode::BackTab if !reader.links.is_empty() => {
+                    reader.link_index =
+                        (reader.link_index + reader.links.len() - 1) % reader.links.len()
+                }
+                KeyCode::Up | KeyCode::Char('k') => reader.page.scroll(-1),
+                KeyCode::Down | KeyCode::Char('j') => reader.page.scroll(1),
+                KeyCode::PageUp => reader.page.scroll(-reader.page.page_size()),
+                KeyCode::PageDown | KeyCode::Char(' ') => {
+                    reader.page.scroll(reader.page.page_size())
+                }
+                KeyCode::Home => reader.page.scroll(isize::MIN),
+                KeyCode::End => reader.page.scroll(isize::MAX),
                 _ => {}
             }
-            self.scroll = self.scroll.min(self.max_scroll);
         } else {
             match key.code {
                 KeyCode::Esc => return Ok(false),
@@ -156,7 +170,11 @@ impl<'a> Browser<'a> {
                 KeyCode::Down => self.move_selection(1)?,
                 KeyCode::PageUp => self.move_selection(-(PAGE_SIZE as isize))?,
                 KeyCode::PageDown => self.move_selection(PAGE_SIZE as isize)?,
-                KeyCode::Enter if self.selection.selected().is_some() => self.focus = Focus::Entry,
+                KeyCode::Enter => {
+                    if let Some(index) = self.selection.selected() {
+                        self.open(&self.matches[index].clone())?;
+                    }
+                }
                 _ if self.input.edit(key) => self.search()?,
                 _ => {}
             }
@@ -166,114 +184,110 @@ impl<'a> Browser<'a> {
 
     fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area().inner(Margin::new(1, 0));
-        if area.width < 12 || area.height < 7 {
+        if area.width < 12 || area.height < 4 {
             frame.render_widget(
-                Paragraph::new("Enlarge terminal · Esc to return").wrap(Wrap { trim: true }),
+                Paragraph::new("Enlarge terminal").wrap(Wrap { trim: true }),
                 area,
             );
             return;
         }
-        let [header, search, body, footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(3),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .areas(area);
-        frame.render_widget(
-            Line::from(vec![
-                Span::styled("dfine", Style::new().bold().cyan()),
-                Span::styled("   English Wiktionary", Style::new().dim()),
-            ]),
-            header,
-        );
+        let [content, footer] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+        if let Some(reader) = self.readers.last_mut() {
+            reader.page.draw(frame, content);
+            let mut keys = vec![("Esc", "back")];
+            let target;
+            if let Some(link) = reader.links.get(reader.link_index) {
+                target = format!("→ {}", link.word);
+                let label =
+                    if "Esc back   Enter ".width() + target.width() <= usize::from(area.width) {
+                        &target
+                    } else {
+                        "follow"
+                    };
+                keys.push(("Enter", label));
+                if reader.links.len() > 1 {
+                    keys.push(("Tab", "link"));
+                }
+            }
+            keys.extend([("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("q", "quit")]);
+            draw_controls(frame, footer, &keys);
+            return;
+        }
+
+        let [search, body] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(content);
         self.draw_input(frame, search);
-        let wide = area.width >= 66;
-        if wide {
+        if area.width >= 66 {
             let [list, entry] = Layout::horizontal([
                 Constraint::Length((area.width / 3).clamp(20, 32)),
                 Constraint::Min(1),
             ])
             .areas(body);
             self.draw_list(frame, list);
-            let divider = Block::default()
-                .borders(Borders::LEFT)
-                .border_style(Style::new().dim())
-                .padding(Padding::horizontal(1));
-            let inner = divider.inner(entry);
-            frame.render_widget(divider, entry);
-            self.draw_entry(frame, inner);
-        } else if self.focus == Focus::Search {
-            self.draw_list(frame, body);
+            self.draw_preview(frame, entry, Borders::LEFT);
+        } else if body.height >= 9 && self.preview.is_some() {
+            let [list, entry] = Layout::vertical([
+                Constraint::Length((body.height / 3).clamp(3, 6)),
+                Constraint::Min(1),
+            ])
+            .areas(body);
+            self.draw_list(frame, list);
+            self.draw_preview(frame, entry, Borders::TOP);
         } else {
-            self.draw_entry(frame, body);
+            self.draw_list(frame, body);
         }
-        let help = match (self.focus, area.width >= 50) {
-            (Focus::Search, _) => "↑↓ select   Enter read   Esc quit",
-            (Focus::Entry, true) => "Esc search   ↑↓/jk scroll   PgUp/PgDn page   q quit",
-            (Focus::Entry, false) => "Esc search   ↑↓ scroll   q quit",
+        let help: &[(&str, &str)] = if self.matches.is_empty() {
+            &[("Esc", "quit")]
+        } else {
+            &[("↑↓", "select"), ("Enter", "read"), ("Esc", "quit")]
         };
-        frame.render_widget(Line::styled(help, Style::new().dim()), footer);
+        draw_controls(frame, footer, help);
     }
 
     fn draw_input(&self, frame: &mut Frame, area: Rect) {
-        let focused = self.focus == Focus::Search;
-        let border_style = if focused {
-            Style::new().cyan()
-        } else {
-            Style::new().dim()
-        };
-        let block = Block::bordered()
-            .title(" Search ")
-            .border_style(border_style)
-            .padding(Padding::horizontal(1));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.is_empty() {
+        let border = Block::default()
+            .borders(Borders::BOTTOM)
+            .border_style(Style::new().dim());
+        let [label, input] = Layout::horizontal([Constraint::Length(8), Constraint::Min(1)])
+            .areas(border.inner(area));
+        frame.render_widget(border, area);
+        frame.render_widget(Line::styled("Search", Style::new().bold().cyan()), label);
+        if input.is_empty() {
             return;
         }
-        let (visible, column) = self.input.visible(inner.width);
-        let line = if self.input.text.is_empty() {
-            Line::styled("Type a word or phrase", Style::new().dim())
-        } else {
-            Line::raw(visible)
-        };
-        frame.render_widget(line, inner);
-        if focused {
-            frame.set_cursor_position(Position::new(inner.x + column, inner.y));
-        }
+        let (visible, column) = self.input.visible(input.width);
+        frame.render_widget(Line::raw(visible), input);
+        frame.set_cursor_position(Position::new(input.x + column, input.y));
     }
 
-    fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
-        let [label, rows] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-        let title = if self.suggestions && !self.matches.is_empty() {
-            "Did you mean?"
-        } else {
-            "Headwords"
-        };
-        frame.render_widget(Line::styled(title, Style::new().bold()), label);
+    fn draw_list(&mut self, frame: &mut Frame, mut rows: Rect) {
         if self.matches.is_empty() {
-            frame.render_widget(Paragraph::new("No matches").style(Style::new().dim()), rows);
-        } else {
-            let list = List::new(self.matches.iter().map(|m| m.word.as_str()))
-                .highlight_symbol("› ")
-                .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan).bold());
-            frame.render_stateful_widget(list, rows, &mut self.selection);
+            frame.render_widget(Line::styled("No matches", Style::new().dim()), rows);
+            return;
         }
+        if self.suggestions {
+            let [label, list] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(rows);
+            frame.render_widget(Line::styled("Did you mean?", Style::new().bold()), label);
+            rows = list;
+        }
+        let list = List::new(self.matches.iter().map(|m| m.word.as_str()))
+            .highlight_symbol("› ")
+            .highlight_style(Style::new().fg(Color::Black).bg(Color::Cyan).bold());
+        frame.render_stateful_widget(list, rows, &mut self.selection);
     }
 
-    fn draw_entry(&mut self, frame: &mut Frame, area: Rect) {
-        self.page_height = area.height.saturating_sub(1).max(1);
-        self.max_scroll = self
-            .article
-            .line_count(area.width)
-            .saturating_sub(area.height.into())
-            .try_into()
-            .unwrap_or(u16::MAX);
-        self.scroll = self.scroll.min(self.max_scroll);
-        self.article = mem::take(&mut self.article).scroll((self.scroll, 0));
-        frame.render_widget(&self.article, area);
+    fn draw_preview(&mut self, frame: &mut Frame, area: Rect, edge: Borders) {
+        let divider = Block::default()
+            .borders(edge)
+            .padding(Padding::horizontal(1))
+            .border_style(Style::new().dim());
+        let inner = divider.inner(area);
+        frame.render_widget(divider, area);
+        if let Some(preview) = &mut self.preview {
+            preview.draw(frame, inner);
+        }
     }
 
     fn event_loop(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
@@ -281,13 +295,8 @@ impl<'a> Browser<'a> {
             terminal.draw(|frame| self.draw(frame))?;
             match event::read()? {
                 Event::Key(key) if !self.key(key)? => return Ok(()),
-                Event::Paste(text) if self.focus == Focus::Search => {
-                    let line: String = text
-                        .chars()
-                        .filter(|ch| !ch.is_control() || ch.is_whitespace())
-                        .map(|ch| if ch.is_whitespace() { ' ' } else { ch })
-                        .collect();
-                    self.input.insert(&line);
+                Event::Paste(text) if self.readers.is_empty() => {
+                    self.input.paste(&text);
                     self.search()?;
                 }
                 _ => {}
@@ -296,8 +305,21 @@ impl<'a> Browser<'a> {
     }
 }
 
-pub fn run(dict: &Dictionary) -> Result<()> {
-    let mut app = Browser::new(dict)?;
+fn draw_controls(frame: &mut Frame, area: Rect, actions: &[(&str, &str)]) {
+    let mut line = Line::default();
+    for &(key, label) in actions {
+        let gap = if line.spans.is_empty() { "" } else { "   " };
+        if line.width() + gap.len() + key.width() + 1 + label.width() <= usize::from(area.width) {
+            line.push_span(gap);
+            line.push_span(Span::styled(key, Style::new().bold()));
+            line.push_span(Span::styled(format!(" {label}"), Style::new().dim()));
+        }
+    }
+    frame.render_widget(line, area);
+}
+
+pub fn run(dict: &Dictionary, initial: Option<&str>) -> Result<()> {
+    let mut app = Browser::new(dict, initial)?;
     let result = (|| {
         let mut terminal = ratatui::try_init()?;
         crossterm::execute!(io::stdout(), EnableBracketedPaste)?;

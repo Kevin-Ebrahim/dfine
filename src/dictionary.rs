@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -93,6 +93,26 @@ impl Dictionary {
         })
     }
 
+    pub fn related(&self, entry: &Entry) -> Result<Vec<Headword>> {
+        let mut seen = HashSet::new();
+        let mut related = Vec::new();
+        for target in entry
+            .sections
+            .iter()
+            .flat_map(|section| &section.senses)
+            .flat_map(|sense| sense.references())
+        {
+            if seen.insert(target)
+                && let Some(word) = self.exact(target)?
+                && word.word != entry.word
+                && !related.contains(&word)
+            {
+                related.push(word);
+            }
+        }
+        Ok(related)
+    }
+
     pub fn headwords(
         &self,
         query: &str,
@@ -150,8 +170,9 @@ impl Dictionary {
     }
 
     pub fn suggestions(&self, query: &str, limit: u16) -> Result<Vec<Headword>> {
-        let letters: Vec<char> = lookup_key(query).chars().collect();
-        if !(2..=48).contains(&letters.len()) {
+        let key = lookup_key(query);
+        let letters: Vec<char> = key.chars().collect();
+        if limit == 0 || !(2..=48).contains(&letters.len()) {
             return Ok(Vec::new());
         }
 
@@ -190,10 +211,81 @@ impl Dictionary {
         let mut stmt = self.db.prepare_cached(
             "SELECT w.id, w.word FROM json_each(?1) AS edit
              CROSS JOIN words AS w ON w.key = json_extract(edit.value, '$[0]')
-             ORDER BY json_extract(edit.value, '$[1]'), w.id LIMIT ?2",
+             ORDER BY json_extract(edit.value, '$[1]'), (w.word = w.key) = ?3 DESC, w.id LIMIT ?2",
         )?;
-        Ok(stmt
-            .query_map(params![serde_json::to_string(&variants)?, limit], headword)?
-            .collect::<rusqlite::Result<_>>()?)
+        let pool_size = u32::from(limit) * 2;
+        let mut candidates: Vec<_> = stmt
+            .query_map(
+                params![
+                    serde_json::to_string(&variants)?,
+                    pool_size,
+                    query.trim() == key
+                ],
+                headword,
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        if candidates.is_empty() && letters.len() >= 5 {
+            candidates = self.nearby_spellings(&key, letters.len())?;
+        }
+        let mut results = Vec::new();
+        for word in candidates {
+            let word = self.standard_spelling(word)?;
+            if !results.contains(&word) {
+                results.push(word);
+            }
+            if results.len() == usize::from(limit) {
+                break;
+            }
+        }
+        Ok(results)
+    }
+
+    fn standard_spelling(&self, mut word: Headword) -> Result<Headword> {
+        let mut visited = HashSet::new();
+        while visited.insert(word.id) {
+            let entry = self.entry(&word)?;
+            let Some(sense) = entry
+                .sections
+                .first()
+                .and_then(|s| s.senses.first())
+                .filter(|sense| sense.is_misspelling())
+            else {
+                break;
+            };
+            let mut next = None;
+            for target in sense.references() {
+                next = self.exact(target)?;
+                if next.is_some() {
+                    break;
+                }
+            }
+            let Some(corrected) = next else {
+                break;
+            };
+            word = corrected;
+        }
+        Ok(word)
+    }
+
+    fn nearby_spellings(&self, key: &str, length: usize) -> Result<Vec<Headword>> {
+        // Compare a bounded neighbourhood around the insertion point. Both
+        // halves seek into words_by_key even when a typed prefix is very common.
+        let mut stmt = self.db.prepare_cached(
+            "SELECT * FROM (SELECT id, word, key FROM words WHERE key < ?1 ORDER BY key DESC LIMIT 512)
+             UNION ALL SELECT * FROM (SELECT id, word, key FROM words WHERE key >= ?1 ORDER BY key LIMIT 512)"
+        )?;
+        let mut rows = stmt.query([key])?;
+        let mut matches = Vec::new();
+        while let Some(row) = rows.next()? {
+            let candidate = row.get_ref(2)?.as_str()?;
+            if length.abs_diff(candidate.chars().count()) <= 2 {
+                let distance = strsim::osa_distance(key, candidate);
+                if distance <= 2 {
+                    matches.push((distance, headword(row)?));
+                }
+            }
+        }
+        matches.sort_by_key(|(distance, word)| (*distance, word.id));
+        Ok(matches.into_iter().map(|(_, word)| word).collect())
     }
 }

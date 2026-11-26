@@ -42,4 +42,45 @@ pub struct Sense {
     pub labels: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+}
+
+impl Sense {
+    fn references(&self) -> impl Iterator<Item = &str> {
+        self.targets
+            .iter()
+            .map(String::as_str)
+            .chain(self.legacy_reference())
+    }
+
+    // Early packs contain only glosses. Match complete Wiktionary form labels
+    // so ordinary definitions containing "of" do not turn into links.
+    fn legacy_reference(&self) -> Option<&str> {
+        if !self.targets.is_empty() {
+            return None;
+        }
+        let (relation, target) = self.gloss.split_once(" of ")?;
+        match relation.to_ascii_lowercase().as_str() {
+            "simple past"
+            | "past tense"
+            | "past participle"
+            | "simple past and past participle"
+            | "present participle"
+            | "present participle and gerund"
+            | "third-person singular simple present indicative"
+            | "plural"
+            | "comparative form"
+            | "superlative form"
+            | "alternative form"
+            | "alternative spelling"
+            | "misspelling" => Some(target.trim_end_matches('.').trim()),
+            _ => None,
+        }
+    }
+
+    fn is_misspelling(&self) -> bool {
+        self.labels.iter().any(|label| label == "misspelling")
+            || self.gloss.starts_with("Misspelling of ")
+    }
 }

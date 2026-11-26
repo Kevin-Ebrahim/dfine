@@ -1,79 +1,97 @@
-use dfine::{Entry, Section};
+use std::fmt::{self, Display};
+
+use dfine::{Entry, Section, Sense};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
-pub enum Kind {
-    Title,
-    Part,
-    Sense,
-    Example,
-    Note,
+pub enum ArticleLine<'a> {
+    Word(&'a str, Option<&'a str>),
+    Part(&'a str, Option<&'a str>),
+    Sense(usize, &'a Sense),
+    Example(usize, &'a str),
+    More(usize),
+    Source(String),
+    Blank,
 }
 
-pub struct ArticleLine {
-    pub kind: Kind,
-    pub text: String,
-}
-
-impl ArticleLine {
-    fn new(kind: Kind, text: impl Into<String>) -> Self {
-        Self {
-            kind,
-            text: text.into(),
+impl Display for ArticleLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Word(name, ipa) | Self::Part(name, ipa) => {
+                f.write_str(name)?;
+                if let Some(ipa) = ipa {
+                    write!(f, "  {ipa}")?;
+                }
+                Ok(())
+            }
+            Self::Sense(number, sense) => {
+                write!(f, "  {number}. ")?;
+                if !sense.labels.is_empty() {
+                    write!(f, "({}) ", sense.labels.join(", "))?;
+                }
+                f.write_str(&sense.gloss)
+            }
+            Self::Example(_, example) => write!(f, "     “{example}”"),
+            Self::More(count) => write!(
+                f,
+                "{count} more {} · use --all",
+                if *count == 1 { "sense" } else { "senses" }
+            ),
+            Self::Source(source) => write!(f, "Wiktionary · {source}"),
+            Self::Blank => Ok(()),
         }
     }
 }
 
-pub fn lines(entry: &Entry, full: bool) -> Vec<ArticleLine> {
+pub fn lines(entry: &Entry, full: bool) -> Vec<ArticleLine<'_>> {
     let mut groups: Vec<Vec<&Section>> = Vec::new();
-    let mut pronunciations = Vec::new();
     for section in &entry.sections {
-        if let Some(ipa) = &section.ipa
-            && !pronunciations.contains(&ipa.as_str())
-        {
-            pronunciations.push(ipa.as_str());
-        }
         if let Some(group) = groups.iter_mut().find(|g| g[0].part == section.part) {
             group.push(section);
         } else {
             groups.push(vec![section]);
         }
     }
-    let title = if pronunciations.is_empty() {
-        entry.word.clone()
-    } else {
-        format!("{}  {}", entry.word, pronunciations.join(" · "))
-    };
-    let mut out = vec![ArticleLine::new(Kind::Title, title)];
+    let common_ipa = entry
+        .sections
+        .first()
+        .and_then(|s| s.ipa.as_deref())
+        .filter(|ipa| {
+            entry
+                .sections
+                .iter()
+                .all(|s| s.ipa.as_deref() == Some(*ipa))
+        });
+    let mut out = vec![ArticleLine::Word(&entry.word, common_ipa)];
     let total: usize = entry.sections.iter().map(|s| s.senses.len()).sum();
     let mut shown = 0;
+
     for group in groups.iter().take(if full { groups.len() } else { 3 }) {
-        out.push(ArticleLine::new(Kind::Note, ""));
-        out.push(ArticleLine::new(Kind::Part, &group[0].part));
+        let alternate = group
+            .iter()
+            .position(|s| s.ipa.is_some() && s.ipa != group[0].ipa)
+            .unwrap_or(1);
+        let mut last_heading = None;
         let mut number = 0;
         for (i, section) in group.iter().enumerate() {
+            let ipa = section.ipa.as_deref().filter(|_| common_ipa.is_none());
             for (j, sense) in section.senses.iter().enumerate() {
                 number += 1;
-                // When a spelling has unrelated origins, preview more than one.
-                // Keep the full article's numbering so each sense is easy to find.
                 let preview = if group.len() == 1 {
                     j < 2
                 } else {
-                    i < 2 && j == 0
+                    (i == 0 || i == alternate) && j == 0
                 };
                 if !full && !preview {
                     continue;
                 }
-                let label = if sense.labels.is_empty() {
-                    String::new()
-                } else {
-                    format!("({}) ", sense.labels.join(", "))
-                };
-                out.push(ArticleLine::new(
-                    Kind::Sense,
-                    format!("  {number}. {label}{}", sense.gloss),
-                ));
+                if last_heading != Some(ipa) {
+                    out.push(ArticleLine::Blank);
+                    out.push(ArticleLine::Part(&section.part, ipa));
+                    last_heading = Some(ipa);
+                }
+                out.push(ArticleLine::Sense(number, sense));
                 if full && let Some(example) = &sense.example {
-                    out.push(ArticleLine::new(Kind::Example, format!("     “{example}”")));
+                    out.push(ArticleLine::Example(number, example));
                 }
                 shown += 1;
             }
@@ -86,22 +104,14 @@ pub fn lines(entry: &Entry, full: bool) -> Vec<ArticleLine> {
             .remove(b'.')
             .remove(b'~');
         let page = entry.word.replace(' ', "_");
-        out.push(ArticleLine::new(Kind::Note, ""));
-        out.push(ArticleLine::new(
-            Kind::Note,
-            format!(
-                "Wiktionary · https://en.wiktionary.org/wiki/{}#English",
-                utf8_percent_encode(&page, SEGMENT)
-            ),
-        ));
+        out.push(ArticleLine::Blank);
+        out.push(ArticleLine::Source(format!(
+            "https://en.wiktionary.org/wiki/{}#English",
+            utf8_percent_encode(&page, SEGMENT)
+        )));
     } else if total > shown {
-        let more = total - shown;
-        let noun = if more == 1 { "sense" } else { "senses" };
-        out.push(ArticleLine::new(Kind::Note, ""));
-        out.push(ArticleLine::new(
-            Kind::Note,
-            format!("{more} more {noun} · use --all"),
-        ));
+        out.push(ArticleLine::Blank);
+        out.push(ArticleLine::More(total - shown));
     }
     out
 }

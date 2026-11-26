@@ -50,6 +50,13 @@ struct RawSense {
     glosses: Vec<String>,
     tags: Vec<String>,
     examples: Vec<Example>,
+    form_of: Vec<Reference>,
+    alt_of: Vec<Reference>,
+}
+
+#[derive(Deserialize)]
+struct Reference {
+    word: String,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +126,13 @@ impl Record {
                     gloss,
                     labels,
                     example,
+                    targets: sense
+                        .form_of
+                        .into_iter()
+                        .chain(sense.alt_of)
+                        .map(|reference| clean(&reference.word))
+                        .filter(|w| !w.is_empty())
+                        .collect(),
                 })
             })
             .collect();
