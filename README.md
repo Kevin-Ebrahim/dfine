@@ -1,0 +1,60 @@
+# dfine
+
+Look up an English word from your shell, or open a keyboard-driven dictionary to explore. Both modes read the same local SQLite pack and work offline.
+
+```sh
+dfine bank                 # compact definition
+dfine --all bank | less    # every sense and available examples
+dfine on the fence         # phrases work with or without quotes
+dfine                      # interactive browser
+```
+
+## Try it from source
+
+Build with stable Rust and try the included 12-headword sample.
+
+```sh
+cargo build --release --locked
+target/release/dfine-pack examples/english.jsonl --snapshot 2026-10-01 -o target/sample.sqlite3
+target/release/dfine -d target/sample.sqlite3 bank
+target/release/dfine -d target/sample.sqlite3
+```
+
+In the browser, type to search. The arrow keys select a headword and **Enter** opens its entry. Use **↑/↓** or **j/k** to scroll, **PgUp/PgDn** to page, and **Esc** to return to the same search. On narrow terminals the list and entry share the screen. **Esc** in search or **Ctrl+C** anywhere quits.
+
+Exact spelling takes priority, so `Polish` and `polish` open different entries. A compact entry shows up to two senses for each of the first three parts of speech. The numbers match the full entry. Misspellings can produce suggestions for a single inserted, omitted, replaced or transposed letter.
+
+## Install a dictionary pack
+
+With a prepared SQLite or gzipped SQLite pack, install the command and the data once.
+
+```sh
+cargo install --path . --locked --bin dfine
+dfine --install english.sqlite3.gz
+dfine --info
+dfine bank
+```
+
+The installer checks the new pack before replacing the current one. It stores the dictionary in `$XDG_DATA_HOME/dfine/english.sqlite3` (normally `~/.local/share/dfine/english.sqlite3`). For a portable installation, place `english.sqlite3` next to the executable. To select a different pack, use `--dictionary PATH` or set `DFINE_DICTIONARY`. The command-line option takes priority.
+
+A successful lookup exits with status **0**. A missing word exits with **1** and writes suggestions to stderr when available. Usage, pack and terminal errors exit with **2**. Definition output is plain text.
+
+## Build a full pack
+
+Download the English-language edition from Kaikki. It contains many languages with English glosses. The pack builder streams the extract and indexes just the English entries. Set `snapshot` to the **Wiktionary dump date** listed for your download. [Kaikki raw data downloads](https://kaikki.org/dictionary/rawdata.html)
+
+```sh
+cargo build --release --locked
+curl -fL --retry 2 -o target/wiktextract.jsonl.gz \
+  https://kaikki.org/dictionary/raw-wiktextract-data.jsonl.gz
+snapshot=2026-10-01
+target/release/dfine-pack target/wiktextract.jsonl.gz --snapshot "$snapshot" \
+  -o target/release/english.sqlite3
+target/release/dfine bank
+```
+
+To distribute the pack, run `gzip -nc target/release/english.sqlite3 > english.sqlite3.gz`. Recipients can install that file with `dfine --install`.
+
+## Dictionary credits
+
+The sample and dictionary packs contain material by English Wiktionary contributors, extracted by Wiktextract and distributed by Kaikki. The included sample comes from the October 1, 2026 dump. The pack keeps definitions, grammatical labels, a pronunciation when available, and up to one usage example per sense. Full entries link to the original page and its contributor history. The adapted dictionary data is available under CC BY-SA 4.0. [Wiktionary copyrights](https://en.wiktionary.org/wiki/Wiktionary:Copyrights) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) · [Wiktextract](https://github.com/tatuylonen/wiktextract)

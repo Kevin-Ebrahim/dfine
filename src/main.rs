@@ -1,0 +1,106 @@
+mod article;
+mod browser;
+mod storage;
+
+use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Result, ensure};
+use clap::Parser;
+use dfine::{ATTRIBUTION, DATA_LICENSE, Dictionary};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about,
+    after_help = "With no word, open the interactive browser.\nSet DFINE_DICTIONARY to use a specific SQLite pack."
+)]
+struct Args {
+    /// Word or phrase to look up.
+    #[arg(value_name = "WORD")]
+    word: Vec<String>,
+    /// Print every sense and available usage examples.
+    #[arg(short, long, requires = "word")]
+    all: bool,
+    /// Read this SQLite dictionary.
+    #[arg(short, long, value_name = "PATH", conflicts_with = "install")]
+    dictionary: Option<PathBuf>,
+    /// Install a local dictionary pack (.sqlite3 or .sqlite3.gz).
+    #[arg(long, value_name = "PACK", conflicts_with_all = ["word", "info"])]
+    install: Option<PathBuf>,
+    /// Show the active dictionary, snapshot and attribution.
+    #[arg(long, conflicts_with = "word")]
+    info: bool,
+}
+
+fn run(args: Args) -> Result<ExitCode> {
+    if let Some(source) = args.install {
+        let path = storage::install(&source)?;
+        writeln!(io::stdout().lock(), "Installed {}", path.display())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let term = args.word.join(" ");
+    let interactive = !args.info && args.word.is_empty();
+    if interactive {
+        ensure!(
+            io::stdin().is_terminal() && io::stdout().is_terminal(),
+            "the browser needs an interactive terminal; use dfine WORD for plain text"
+        );
+    } else if !args.info {
+        ensure!(!term.trim().is_empty(), "enter a word or phrase");
+    }
+    let path = storage::locate(args.dictionary)?;
+    let dict = Dictionary::open(&path)?;
+    if args.info {
+        writeln!(
+            io::stdout().lock(),
+            "English Wiktionary · {} headwords\nSnapshot {}\n{}\n{}\n{}",
+            dict.word_count,
+            dict.snapshot,
+            path.display(),
+            ATTRIBUTION,
+            DATA_LICENSE
+        )?;
+    } else if interactive {
+        browser::run(&dict)?;
+    } else if let Some(word) = dict.exact(&term)? {
+        let entry = dict.entry(&word)?;
+        let stdout = io::stdout();
+        let mut out = io::BufWriter::new(stdout.lock());
+        for line in article::lines(&entry, args.all) {
+            writeln!(out, "{}", line.text)?;
+        }
+        out.flush()?;
+    } else {
+        let mut matches = dict.suggestions(&term, 5)?;
+        if matches.is_empty() {
+            matches = dict.headwords(&term, None, 5)?;
+        }
+        let mut err = io::stderr().lock();
+        writeln!(err, "No entry for {term:?}.")?;
+        if !matches.is_empty() {
+            let names: Vec<_> = matches.iter().map(|word| word.word.as_str()).collect();
+            writeln!(err, "Did you mean {}?", names.join(", "))?;
+        }
+        return Ok(ExitCode::from(1));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    match run(Args::parse()) {
+        Ok(status) => status,
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
+        {
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("dfine: {error:#}");
+            ExitCode::from(2)
+        }
+    }
+}
