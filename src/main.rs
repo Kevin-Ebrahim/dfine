@@ -1,5 +1,6 @@
 mod article;
 mod browser;
+mod speech;
 mod storage;
 
 use std::io::{self, IsTerminal, Write};
@@ -26,6 +27,9 @@ struct Args {
     /// Open a word in the interactive reader.
     #[arg(short, long, conflicts_with_all = ["all", "info", "install"])]
     interactive: bool,
+    /// Speak a word or phrase aloud with the bundled English voice.
+    #[arg(long, requires = "word", conflicts_with_all = ["all", "interactive", "info", "install"])]
+    say: bool,
     /// Read this SQLite dictionary.
     #[arg(short, long, value_name = "PATH", conflicts_with = "install")]
     dictionary: Option<PathBuf>,
@@ -50,6 +54,10 @@ fn run(args: Args) -> Result<ExitCode> {
     let interactive = args.interactive || (!args.info && args.word.is_empty());
     if !args.word.is_empty() {
         ensure!(!term.trim().is_empty(), "enter a word or phrase");
+    }
+    if args.say {
+        speech::say(term.trim())?;
+        return Ok(ExitCode::SUCCESS);
     }
     if interactive {
         ensure!(

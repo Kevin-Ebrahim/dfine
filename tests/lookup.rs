@@ -48,6 +48,53 @@ fn text(out: Output) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn say_plays_the_whole_phrase_without_a_dictionary_or_sound_card() {
+    let tmp = tempdir().unwrap();
+    let device = tmp.path().join("asound.conf");
+    let capture = tmp.path().join("speech.pcm");
+    fs::write(
+        &device,
+        format!(
+            r#"
+        pcm.!default {{
+            type plug
+            slave {{
+                pcm {{ type file slave.pcm {{ type null }} file "{}" format "raw" }}
+                format S16_LE
+                rate 16000
+                channels 1
+            }}
+        }}
+    "#,
+            capture.display()
+        ),
+    )
+    .unwrap();
+
+    let spoken_length = |words: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_dfine"))
+            .env("ALSA_CONFIG_PATH", &device)
+            .env("DFINE_DICTIONARY", tmp.path().join("missing"))
+            .arg("--say")
+            .args(words)
+            .output()
+            .unwrap();
+        assert!(text(result).is_empty());
+        let pcm = fs::read(&capture).unwrap();
+        let (samples, _) = pcm.as_chunks::<2>();
+        let audible = |bytes: &[u8; 2]| i16::from_le_bytes(*bytes).unsigned_abs() > 256;
+        let first = samples
+            .iter()
+            .position(audible)
+            .expect("expected audible speech");
+        samples.iter().rposition(audible).unwrap() - first
+    };
+    let single = spoken_length(&["go"]);
+    assert!(spoken_length(&["go", "go", "go", "go"]) > single * 2);
+}
+
 #[test]
 fn preview_and_full_article_cover_the_same_meanings() {
     let tmp = tempdir().unwrap();

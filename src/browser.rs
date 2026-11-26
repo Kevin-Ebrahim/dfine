@@ -5,8 +5,8 @@ use std::io;
 
 use anyhow::Result;
 use crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Style};
@@ -18,12 +18,64 @@ use unicode_width::UnicodeWidthStr;
 use dfine::{Dictionary, Headword};
 use input::Input;
 
+use crate::speech::Playback;
+
 const PAGE_SIZE: u16 = 64;
 
 struct Reader {
     page: page::Page,
     links: Vec<Headword>,
     link_index: usize,
+    playback: Playback,
+}
+
+impl Reader {
+    fn draw_footer(&self, frame: &mut Frame, footer: Rect) -> Rect {
+        let [controls, _, button] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(1),
+            Constraint::Length(10),
+        ])
+        .areas(footer);
+        let label = match self.playback {
+            Playback::Idle => "p Listen",
+            Playback::Playing(_) => "p Stop",
+            Playback::Failed(_) => "p Retry",
+        };
+        frame.render_widget(
+            Paragraph::new(label)
+                .centered()
+                .style(Style::new().black().on_cyan().bold()),
+            button,
+        );
+        if matches!(self.playback, Playback::Failed(_)) {
+            if let Some(message) = ["Check audio output", "No audio"]
+                .into_iter()
+                .find(|text| text.width() <= usize::from(controls.width))
+            {
+                frame.render_widget(Line::styled(message, Style::new().yellow()), controls);
+            }
+            return button;
+        }
+        let mut keys = vec![("Esc", "back")];
+        let target;
+        if let Some(link) = self.links.get(self.link_index) {
+            target = format!("→ {}", link.word);
+            let label =
+                if "Esc back   Enter ".width() + target.width() <= usize::from(controls.width) {
+                    &target
+                } else {
+                    "follow"
+                };
+            keys.push(("Enter", label));
+            if self.links.len() > 1 {
+                keys.push(("Tab", "link"));
+            }
+        }
+        keys.extend([("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("q", "quit")]);
+        draw_controls(frame, controls, &keys);
+        button
+    }
 }
 
 struct Browser<'a> {
@@ -35,6 +87,7 @@ struct Browser<'a> {
     suggestions: bool,
     preview: Option<page::Page>,
     readers: Vec<Reader>,
+    listen_button: Rect,
 }
 
 impl<'a> Browser<'a> {
@@ -48,6 +101,7 @@ impl<'a> Browser<'a> {
             suggestions: false,
             preview: None,
             readers: Vec::new(),
+            listen_button: Rect::default(),
         };
         if let Some(term) = initial {
             app.input.paste(term);
@@ -89,10 +143,14 @@ impl<'a> Browser<'a> {
     fn open(&mut self, word: &Headword) -> Result<()> {
         let entry = self.dict.entry(word)?;
         let links = self.dict.related(&entry)?;
+        if let Some(previous) = self.readers.last_mut() {
+            previous.playback = Playback::Idle;
+        }
         self.readers.push(Reader {
             page: page::Page::new(entry, true),
             links,
             link_index: 0,
+            playback: Playback::Idle,
         });
         Ok(())
     }
@@ -141,6 +199,11 @@ impl<'a> Browser<'a> {
                 }
                 KeyCode::Char('/') => self.readers.clear(),
                 KeyCode::Char('q') => return Ok(false),
+                KeyCode::Char('p')
+                    if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                {
+                    reader.playback.toggle(reader.page.word());
+                }
                 KeyCode::Enter => {
                     if let Some(word) = reader.links.get(reader.link_index).cloned() {
                         self.open(&word)?;
@@ -182,7 +245,26 @@ impl<'a> Browser<'a> {
         Ok(true)
     }
 
+    fn mouse(&mut self, mouse: MouseEvent) {
+        let Some(reader) = self.readers.last_mut() else {
+            return;
+        };
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left)
+                if self
+                    .listen_button
+                    .contains(Position::new(mouse.column, mouse.row)) =>
+            {
+                reader.playback.toggle(reader.page.word());
+            }
+            MouseEventKind::ScrollDown => reader.page.scroll(3),
+            MouseEventKind::ScrollUp => reader.page.scroll(-3),
+            _ => {}
+        }
+    }
+
     fn draw(&mut self, frame: &mut Frame) {
+        self.listen_button = Rect::default();
         let area = frame.area().inner(Margin::new(1, 0));
         if area.width < 12 || area.height < 4 {
             frame.render_widget(
@@ -195,23 +277,7 @@ impl<'a> Browser<'a> {
             Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
         if let Some(reader) = self.readers.last_mut() {
             reader.page.draw(frame, content);
-            let mut keys = vec![("Esc", "back")];
-            let target;
-            if let Some(link) = reader.links.get(reader.link_index) {
-                target = format!("→ {}", link.word);
-                let label =
-                    if "Esc back   Enter ".width() + target.width() <= usize::from(area.width) {
-                        &target
-                    } else {
-                        "follow"
-                    };
-                keys.push(("Enter", label));
-                if reader.links.len() > 1 {
-                    keys.push(("Tab", "link"));
-                }
-            }
-            keys.extend([("↑↓", "scroll"), ("PgUp/PgDn", "page"), ("q", "quit")]);
-            draw_controls(frame, footer, &keys);
+            self.listen_button = reader.draw_footer(frame, footer);
             return;
         }
 
@@ -291,10 +357,30 @@ impl<'a> Browser<'a> {
     }
 
     fn event_loop(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        let mut mouse_enabled = false;
         loop {
+            let reading = !self.readers.is_empty();
+            if reading != mouse_enabled {
+                if reading {
+                    crossterm::execute!(io::stdout(), EnableMouseCapture)?;
+                } else {
+                    crossterm::execute!(io::stdout(), DisableMouseCapture)?;
+                }
+                mouse_enabled = reading;
+            }
+            let timeout = self
+                .readers
+                .last_mut()
+                .and_then(|reader| reader.playback.refresh());
             terminal.draw(|frame| self.draw(frame))?;
+            if let Some(timeout) = timeout
+                && !event::poll(timeout)?
+            {
+                continue;
+            }
             match event::read()? {
                 Event::Key(key) if !self.key(key)? => return Ok(()),
+                Event::Mouse(mouse) => self.mouse(mouse),
                 Event::Paste(text) if self.readers.is_empty() => {
                     self.input.paste(&text);
                     self.search()?;
@@ -325,9 +411,9 @@ pub fn run(dict: &Dictionary, initial: Option<&str>) -> Result<()> {
         crossterm::execute!(io::stdout(), EnableBracketedPaste)?;
         app.event_loop(&mut terminal)
     })();
-    let paste = crossterm::execute!(io::stdout(), DisableBracketedPaste);
+    let modes = crossterm::execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     let restored = ratatui::try_restore();
     result?;
-    paste?;
+    modes?;
     Ok(restored?)
 }

@@ -10,8 +10,10 @@ anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 crossterm = "0.29"
 flate2 = "1.1"
+flite-rs = { version = "0.3", default-features = false, features = ["clustergen"] }
 percent-encoding = "2.3"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

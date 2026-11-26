@@ -29,6 +29,10 @@ impl Page {
         }
     }
 
+    pub fn word(&self) -> &str {
+        &self.entry.word
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         if area.is_empty() {
             return;

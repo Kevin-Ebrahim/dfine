@@ -7,12 +7,13 @@ dfine bank                 # compact definition
 dfine --all bank | less    # every sense and available examples
 dfine on the fence         # phrases work with or without quotes
 dfine -i went              # open an entry in the reader
+dfine --say serendipity    # hear a word without opening the reader
 dfine                      # interactive browser
 ```
 
 ## Try it from source
 
-Build with stable Rust and try the included 12-headword sample.
+Build with stable Rust and try the included 12-headword sample. Linux builds need `pkg-config` and the ALSA development files (`alsa-lib` on Arch, `libasound2-dev` on Debian or Ubuntu).
 
 ```sh
 cargo build --release --locked
@@ -22,6 +23,8 @@ target/release/dfine -d target/sample.sqlite3
 ```
 
 Type to search and use **↑/↓** to preview a headword. **Enter** opens the full entry. Scroll with **↑/↓** or **j/k**, or page with **PgUp/PgDn**. An entry such as *went* offers **Enter → go** to follow its base word. **Tab** cycles through additional links. **Esc** returns to the previous reading position or search selection. **q** quits the reader and **Esc** quits search.
+
+Click **Listen** or press **p** in the reader to hear the headword. Press it again to stop. The bundled US English voice speaks from the spelling and works offline. Words with several pronunciations can sound different from the IPA shown for a particular sense. The same voice works from the shell with `dfine --say WORD`, even without a pack.
 
 Exact spelling takes priority, so `Polish` and `polish` open different entries. A compact entry shows up to two senses for each of the first three parts of speech. Pronunciations appear beside the meanings they apply to. Suggestions prefer standard spellings and can recover some two-letter mistakes in longer words. With `-i`, an unknown word opens the search results so you can edit it or choose a suggestion.
 
@@ -40,7 +43,7 @@ Bare `dfine --install` offers to install `english.sqlite3.gz` or `english.sqlite
 
 The installer checks the new pack before replacing the current one. It stores the dictionary in `$XDG_DATA_HOME/dfine/english.sqlite3` (normally `~/.local/share/dfine/english.sqlite3`). For a portable installation, place `english.sqlite3` next to the executable. To select a different pack, use `--dictionary PATH` or set `DFINE_DICTIONARY`. The command-line option takes priority.
 
-A successful lookup exits with status **0**. A missing word exits with **1** and writes suggestions to stderr when available. Usage, pack and terminal errors exit with **2**. Definition output is plain text.
+A successful lookup exits with status **0**. A missing word exits with **1** and writes suggestions to stderr when available. Usage, pack, audio and terminal errors exit with **2**. Definition output is plain text.
 
 ## Build a full pack
 
@@ -58,6 +61,8 @@ target/release/dfine bank
 
 To distribute the pack, run `gzip -nc target/release/english.sqlite3 > english.sqlite3.gz`. Recipients can install that file with `dfine --install`.
 
-## Dictionary credits
+## Credits
 
 The sample and dictionary packs contain material by English Wiktionary contributors, extracted by Wiktextract and distributed by Kaikki. The included sample comes from the October 1, 2026 dump. The pack keeps definitions, grammatical labels, a pronunciation when available, and up to one usage example per sense. Full entries link to the original page and its contributor history. The adapted dictionary data is available under CC BY-SA 4.0. [Wiktionary copyrights](https://en.wiktionary.org/wiki/Wiktionary:Copyrights) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) · [Wiktextract](https://github.com/tatuylonen/wiktextract)
+
+The voice uses flite-rs and speech data from Carnegie Mellon University and the University of Edinburgh. Include the [speech license and notices](licenses/flite-rs/) when distributing the binary.
