@@ -30,6 +30,19 @@ fn sample(dir: &Path) -> PathBuf {
     pack
 }
 
+fn spanish_sample(dir: &Path) -> PathBuf {
+    let pack = dir.join("spanish.sqlite3");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/spanish.jsonl");
+    let result = Command::new(env!("CARGO_BIN_EXE_dfine-pack"))
+        .arg(source)
+        .args(["--lang", "es", "--snapshot", "2026-10-01", "-o"])
+        .arg(&pack)
+        .output()
+        .unwrap();
+    text(result);
+    pack
+}
+
 fn cli(pack: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dfine"))
         .arg("--dictionary")
@@ -384,4 +397,97 @@ fn saved_senses_can_be_read_without_installing_a_dictionary() {
             .unwrap()
             .contains("quiz needs an interactive terminal")
     );
+}
+
+#[test]
+fn spanish_forms_and_passages_preserve_grammar_phrases_and_accents() {
+    let tmp = tempdir().unwrap();
+    let pack = spanish_sample(tmp.path());
+    let lookup = |word: &str| text(cli(&pack, &["--lang", "es", "--all", word]));
+    assert!(lookup("riendas").contains("reins · plural of rienda"));
+    assert!(lookup("dijo").contains("he/she said · third-person singular preterite"));
+    let fueron = lookup("fueron");
+    assert!(fueron.contains("they went") && fueron.contains("they were"));
+    let polite = lookup("¿Mande?");
+    assert!(polite.contains("Mexico") && polite.contains("polite") && polite.contains("#Spanish"));
+    assert!(lookup("si").contains("if, whether"));
+    assert!(lookup("si\u{301}").contains("yes, yeah"));
+    assert!(lookup("senor").starts_with("señor"));
+    assert!(lookup("senoria").starts_with("señoría"));
+    assert!(lookup("arbol").starts_with("árbol"));
+    let ambiguous = cli(&pack, &["--lang", "es", "termino"]);
+    assert_eq!(ambiguous.status.code(), Some(1));
+    let choices = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(choices.contains("término") && choices.contains("terminó"));
+    assert!(
+        text(cli(&pack, &["--lang", "es", "--line", "¿Que tal?"]))
+            .starts_with("Que tal  how are you?")
+    );
+    let info = text(cli(&pack, &["--lang", "es", "--info"]));
+    assert!(info.contains("Spanish · English Wiktionary"));
+    let dict = Dictionary::open(&pack).unwrap();
+    let form = dict
+        .entry(&dict.exact("llegaron").unwrap().unwrap())
+        .unwrap();
+    assert_eq!(dict.related(&form).unwrap()[0].word, "llegar");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dfine"))
+        .arg("-d")
+        .arg(&pack)
+        .args(["--lang", "es", "--line"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all("¡Llegaron a caballo! Zzzzzz. A, caballo. A\ncaballo.".as_bytes())
+        .unwrap();
+    let output = text(child.wait_with_output().unwrap());
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines.len(), 7);
+    assert!(lines[0].starts_with("Llegaron  they arrived · "));
+    assert!(lines[1].starts_with("a caballo  on horseback"));
+    assert_eq!(lines[2], "Zzzzzz  No dictionary entry");
+    assert_eq!(
+        &lines[3..],
+        ["A  to", "caballo  horse", "A  to", "caballo  horse"]
+    );
+}
+
+#[test]
+fn spanish_install_coexists_with_an_older_english_pack_and_rejects_a_mixup() {
+    let tmp = tempdir().unwrap();
+    let english = sample(tmp.path());
+    let spanish = spanish_sample(tmp.path());
+    rusqlite::Connection::open(&english)
+        .unwrap()
+        .execute_batch("ALTER TABLE metadata DROP COLUMN language; PRAGMA user_version=1;")
+        .unwrap();
+    let data = tmp.path().join("data");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dfine"))
+            .env_remove("DFINE_DICTIONARY")
+            .env("XDG_DATA_HOME", &data)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let english = english.to_str().unwrap();
+    text(run(&["--install", english]));
+    text(run(&[
+        "--lang",
+        "es",
+        "--install",
+        spanish.to_str().unwrap(),
+    ]));
+    let wrong = run(&["--lang", "es", "--install", english]);
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&wrong.stderr).contains("expected a Spanish pack, found English")
+    );
+    assert!(text(run(&["bank"])).contains("watercourse"));
+    assert!(text(run(&["--lang", "es", "riendas"])).contains("reins"));
 }

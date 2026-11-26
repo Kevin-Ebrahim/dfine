@@ -1,5 +1,6 @@
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use dfine::Language;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin};
 use ratatui::style::Style;
@@ -28,6 +29,7 @@ pub enum Start {
 }
 
 pub(super) struct Study {
+    filter: Option<Language>,
     library: Library,
     quiz: Option<Quiz>,
     editor: Option<NoteEditor>,
@@ -35,10 +37,10 @@ pub(super) struct Study {
 }
 
 impl Study {
-    pub fn open(start: Start, word: Option<&str>) -> Self {
+    pub fn open(start: Start, filter: Option<Language>, word: Option<&str>) -> Self {
         let library = match start {
-            Start::Words => Notebook::open(word, false).map(Library::Words),
-            _ => Self::saved(),
+            Start::Words => Notebook::open(filter, filter.zip(word), false).map(Library::Words),
+            _ => Self::saved(filter),
         };
         let (library, status) = match library {
             Ok(lib) => (lib, None),
@@ -48,6 +50,7 @@ impl Study {
             ),
         };
         let mut study = Self {
+            filter,
             library,
             quiz: None,
             editor: None,
@@ -62,15 +65,15 @@ impl Study {
         study
     }
 
-    fn saved() -> Result<Library> {
+    fn saved(filter: Option<Language>) -> Result<Library> {
         Ok(Library::Saved(CardList::new(
-            Bookmarks::locate()?.list()?,
+            Bookmarks::cards_in(filter)?,
             0,
         )))
     }
 
     fn start_quiz(&mut self) -> Result<()> {
-        let quiz = Quiz::from_words(Bookmarks::locate()?.words()?);
+        let quiz = Quiz::from_words(Bookmarks::words_in(self.filter)?);
         if quiz.complete() {
             self.status = Some(
                 "Save a sense or write a sentence containing the word to quiz yourself.".into(),
@@ -129,7 +132,7 @@ impl Study {
             match &mut self.library {
                 Library::Words(book) => match key.code {
                     KeyCode::Esc | KeyCode::Char('q') if book.is_index() => return Ok(false),
-                    KeyCode::Tab if book.is_index() => self.library = Self::saved()?,
+                    KeyCode::Tab if book.is_index() => self.library = Self::saved(self.filter)?,
                     KeyCode::Char('r') if book.is_index() => self.start_quiz()?,
                     _ => self.editor = book.key(key.code)?,
                 },
@@ -137,19 +140,21 @@ impl Study {
                     KeyCode::Esc | KeyCode::Char('q') => return Ok(false),
                     KeyCode::Tab => {
                         self.library = Library::Words(Notebook::open(
-                            cards.current().map(|c| c.word.as_str()),
+                            self.filter,
+                            cards.current().map(|c| (c.language, c.word.as_str())),
                             false,
                         )?)
                     }
                     KeyCode::Enter => self.start_quiz()?,
                     KeyCode::Char('n') => {
                         if let Some(card) = cards.current() {
-                            self.editor = Some(NoteEditor::new(&card.word, Some(card)));
+                            self.editor =
+                                Some(NoteEditor::new(card.language, &card.word, Some(card)));
                         }
                     }
                     KeyCode::Delete => {
                         if let Some(card) = cards.current() {
-                            Bookmarks::locate()?.remove(card)?;
+                            Bookmarks::locate(card.language)?.remove(card)?;
                             cards.remove_current();
                         }
                     }
@@ -186,7 +191,15 @@ impl Study {
                 let [title, body] =
                     Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(content);
                 frame.render_widget(
-                    Line::styled("Saved senses", Style::new().bold().cyan()),
+                    Line::styled(
+                        format!(
+                            "Saved senses{}",
+                            self.filter
+                                .map(super::notebook::language_suffix)
+                                .unwrap_or("")
+                        ),
+                        Style::new().bold().cyan(),
+                    ),
                     title,
                 );
                 if cards.current().is_some() {
@@ -224,8 +237,8 @@ impl Study {
     }
 }
 
-pub fn run(start: Start) -> Result<()> {
-    let mut study = Study::open(start, None);
+pub fn run(start: Start, filter: Option<Language>) -> Result<()> {
+    let mut study = Study::open(start, filter, None);
     terminal_session(|terminal| {
         loop {
             terminal.draw(|frame| study.draw(frame))?;

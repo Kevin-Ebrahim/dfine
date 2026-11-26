@@ -39,6 +39,7 @@ fn masked_clue(word: &str, text: &str) -> Option<String> {
 enum Question {
     Definition(Card),
     Sentence {
+        language: dfine::Language,
         word: String,
         text: String,
         clue: String,
@@ -47,6 +48,13 @@ enum Question {
 }
 
 impl Question {
+    fn language(&self) -> dfine::Language {
+        match self {
+            Self::Definition(c) => c.language,
+            Self::Sentence { language, .. } => *language,
+        }
+    }
+
     fn word(&self) -> &str {
         match self {
             Self::Definition(card) => &card.word,
@@ -88,6 +96,7 @@ impl Quiz {
                 let text = note.fields.sentence;
                 if let Some(clue) = masked_clue(&word, &text) {
                     questions.push(Question::Sentence {
+                        language: record.language,
                         word: word.clone(),
                         text,
                         clue,
@@ -174,7 +183,12 @@ impl Quiz {
             Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(content);
         frame.render_widget(
             Line::styled(
-                format!("Quiz  {}/{}", self.index + 1, self.cards.len()),
+                format!(
+                    "Quiz  {}/{}{}",
+                    self.index + 1,
+                    self.cards.len(),
+                    super::notebook::language_suffix(question.language())
+                ),
                 Style::new().cyan().bold(),
             ),
             heading,
@@ -273,6 +287,7 @@ mod tests {
     use super::*;
     fn card(word: &str, gloss: &str) -> Card {
         Card {
+            language: dfine::Language::English,
             word: word.into(),
             gloss: gloss.into(),
             part: "noun".into(),

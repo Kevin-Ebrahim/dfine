@@ -1,4 +1,7 @@
+mod passage;
+pub use passage::PassageTerm;
 mod reverse;
+mod spanish;
 pub use reverse::{Meaning, ReverseLookup};
 
 use std::collections::{BTreeMap, HashSet};
@@ -7,7 +10,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
-use crate::{APPLICATION_ID, Entry, FORMAT_VERSION, lookup_key};
+use crate::{APPLICATION_ID, Entry, FORMAT_VERSION, Language, lookup_key};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Headword {
@@ -24,6 +27,8 @@ fn headword(row: &Row<'_>) -> rusqlite::Result<Headword> {
 
 pub struct Dictionary {
     db: Connection,
+    has_accent_index: bool,
+    pub language: Language,
     pub snapshot: String,
     pub word_count: i64,
 }
@@ -41,7 +46,7 @@ impl Dictionary {
         );
         let version: i32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            version == FORMAT_VERSION,
+            version == 1 || version == FORMAT_VERSION,
             "unsupported dictionary format {version} (expected {FORMAT_VERSION})"
         );
         let (snapshot, word_count) =
@@ -49,11 +54,35 @@ impl Dictionary {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
         ensure!(word_count > 0, "dictionary has no headwords");
+        let language = if version == 1 {
+            Language::English
+        } else {
+            let code: String = db.query_row("SELECT language FROM metadata", [], |r| r.get(0))?;
+            Language::ALL
+                .into_iter()
+                .find(|l| l.code() == code)
+                .context("unsupported dictionary language")?
+        };
+        let has_accent_index =
+            language == Language::Spanish && db.table_exists(None, "accent_spellings")?;
         Ok(Self {
             db,
+            has_accent_index,
+            language,
             snapshot,
             word_count,
         })
+    }
+
+    pub fn open_for(path: &Path, language: Language) -> Result<Self> {
+        let dict = Self::open(path)?;
+        ensure!(
+            dict.language == language,
+            "expected a {} pack, found {}",
+            language.name(),
+            dict.language.name()
+        );
+        Ok(dict)
     }
 
     pub fn check_integrity(&self) -> Result<()> {
@@ -69,7 +98,39 @@ impl Dictionary {
         Ok(())
     }
 
+    fn unquoted<'a>(&self, query: &'a str) -> &'a str {
+        if self.language == Language::Spanish {
+            query
+                .trim()
+                .trim_matches(|c| "¿¡?!.,;:…«»“”‘’()[]—\"".contains(c))
+                .trim()
+        } else {
+            query
+        }
+    }
+
     pub fn exact(&self, query: &str) -> Result<Option<Headword>> {
+        if let Some(word) = self.exact_spelling(query)? {
+            return Ok(Some(word));
+        }
+        let bare = self.unquoted(query);
+        if !bare.is_empty()
+            && bare != query
+            && let Some(word) = self.exact_spelling(bare)?
+        {
+            return Ok(Some(word));
+        }
+        let mut choices = self.accent_spellings(&lookup_key(bare))?.into_iter();
+        let Some(first) = choices.next() else {
+            return Ok(None);
+        };
+        let spelling = lookup_key(&first.word);
+        Ok(choices
+            .all(|w| lookup_key(&w.word) == spelling)
+            .then_some(first))
+    }
+
+    fn exact_spelling(&self, query: &str) -> Result<Option<Headword>> {
         Ok(self
             .db
             .prepare_cached(
@@ -81,6 +142,39 @@ impl Dictionary {
     }
 
     pub fn entry(&self, word: &Headword) -> Result<Entry> {
+        let mut entry = self.raw_entry(word)?;
+        if self.language == Language::Spanish {
+            self.spanish_readings(&mut entry)?;
+        }
+        Ok(entry)
+    }
+
+    pub fn meaning_entry(&self, hit: &Meaning) -> Result<Option<Entry>> {
+        let Some(word) = self.exact(&hit.word.word)? else {
+            return Ok(None);
+        };
+        if word.word != hit.word.word {
+            return Ok(None);
+        }
+        let mut entry = self.raw_entry(&word)?;
+        let pos = hit.position;
+        let matches = entry.sections.get(pos.section).is_some_and(|section| {
+            section.part == hit.part
+                && section
+                    .senses
+                    .get(pos.sense)
+                    .is_some_and(|s| s.gloss == hit.gloss)
+        });
+        if !matches {
+            return Ok(None);
+        }
+        if self.language == Language::Spanish {
+            self.spanish_readings(&mut entry)?;
+        }
+        Ok(Some(entry))
+    }
+
+    fn raw_entry(&self, word: &Headword) -> Result<Entry> {
         let mut stmt = self
             .db
             .prepare_cached("SELECT body FROM sections WHERE word_id = ?1 ORDER BY id")?;
@@ -91,6 +185,7 @@ impl Dictionary {
         }
         ensure!(!sections.is_empty(), "missing entry for {}", word.word);
         Ok(Entry {
+            language: self.language,
             word: word.word.clone(),
             sections,
         })
@@ -122,7 +217,7 @@ impl Dictionary {
         after: Option<&Headword>,
         limit: u16,
     ) -> Result<Vec<Headword>> {
-        let mut key = lookup_key(query);
+        let mut key = lookup_key(self.unquoted(query));
         if key.is_empty() {
             let mut stmt = self
                 .db
@@ -173,7 +268,7 @@ impl Dictionary {
     }
 
     pub fn suggestions(&self, query: &str, limit: u16) -> Result<Vec<Headword>> {
-        let key = lookup_key(query);
+        let key = lookup_key(self.unquoted(query));
         let letters: Vec<char> = key.chars().collect();
         if limit == 0 || !(2..=48).contains(&letters.len()) {
             return Ok(Vec::new());
@@ -199,7 +294,14 @@ impl Dictionary {
                 shorter.remove(i);
                 record(&shorter, 1);
             }
-            for ch in ('a'..='z').chain([' ', '-', '\'']) {
+            for ch in ('a'..='z').chain([' ', '-', '\'']).chain(
+                if self.language == Language::Spanish {
+                    "áéíóúüñ"
+                } else {
+                    ""
+                }
+                .chars(),
+            ) {
                 let mut longer = letters.clone();
                 longer.insert(i, ch);
                 record(&longer, 1);
@@ -230,14 +332,15 @@ impl Dictionary {
         if candidates.is_empty() && letters.len() >= 5 {
             candidates = self.nearby_spellings(&key, letters.len())?;
         }
-        let mut results = Vec::new();
+        let mut results = self.accent_spellings(&key)?;
+        results.truncate(usize::from(limit));
         for word in candidates {
+            if results.len() == usize::from(limit) {
+                break;
+            }
             let word = self.standard_spelling(word)?;
             if !results.contains(&word) {
                 results.push(word);
-            }
-            if results.len() == usize::from(limit) {
-                break;
             }
         }
         Ok(results)

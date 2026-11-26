@@ -210,6 +210,7 @@ mod tests {
     #[test]
     fn preview_and_reader_wrap_with_hanging_indents() {
         let entry = Entry {
+            language: dfine::Language::English,
             word: "entry".into(),
             sections: vec![Section {
                 part: "noun".into(),

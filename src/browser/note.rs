@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use dfine::Language;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
@@ -21,6 +22,7 @@ pub(super) enum Outcome {
 const LABELS: [&str; 4] = ["Note", "Source", "Passage", "My sentence"];
 
 pub(super) struct NoteEditor {
+    language: Language,
     word: String,
     sense: Option<Card>,
     original: Option<(i64, i64)>,
@@ -31,8 +33,9 @@ pub(super) struct NoteEditor {
 }
 
 impl NoteEditor {
-    pub fn new(word: &str, sense: Option<&Card>) -> Self {
+    pub fn new(language: Language, word: &str, sense: Option<&Card>) -> Self {
         Self {
+            language,
             word: word.into(),
             sense: sense.cloned(),
             original: None,
@@ -43,8 +46,8 @@ impl NoteEditor {
         }
     }
 
-    pub fn edit(word: &str, note: &Note) -> Self {
-        let mut editor = Self::new(word, note.sense.as_ref());
+    pub fn edit(language: Language, word: &str, note: &Note) -> Self {
+        let mut editor = Self::new(language, word, note.sense.as_ref());
         editor.original = Some((note.id, note.revision));
         editor.active = note
             .fields
@@ -58,15 +61,13 @@ impl NoteEditor {
         editor
     }
 
+    pub fn set_passage(&mut self, passage: &str) {
+        self.fields[2].insert(passage);
+    }
+
     pub fn paste(&mut self, text: &str) {
         self.error = None;
-        let plain: String = text
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .chars()
-            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-            .map(|c| if c == '\t' { ' ' } else { c })
-            .collect();
+        let plain = super::input::plain_text(text);
         self.fields[self.active].insert(&plain);
     }
 
@@ -85,7 +86,7 @@ impl NoteEditor {
                     passage,
                     sentence,
                 };
-                match Bookmarks::locate().and_then(|s| {
+                match Bookmarks::locate(self.language).and_then(|s| {
                     s.save_note(&self.word, self.sense.as_ref(), self.original, &fields)
                 }) {
                     Ok(id) => return Outcome::Saved(id),
@@ -251,7 +252,7 @@ mod tests {
 
     #[test]
     fn cursor_can_move_between_wrapped_lines_and_edit_a_multiline_paste() {
-        let mut editor = NoteEditor::new("café", None);
+        let mut editor = NoteEditor::new(Language::English, "café", None);
         editor.width = 4;
         editor.paste("café界\r\nend");
         editor.key(KeyCode::Home.into());

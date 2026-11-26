@@ -1,11 +1,14 @@
 mod dictionary;
+pub mod import;
+mod language;
+pub use language::Language;
 
-pub use dictionary::{Dictionary, Headword, Meaning, ReverseLookup};
+pub use dictionary::{Dictionary, Headword, Meaning, PassageTerm, ReverseLookup};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 pub const APPLICATION_ID: i32 = i32::from_be_bytes(*b"DFIN");
-pub const FORMAT_VERSION: i32 = 1;
+pub const FORMAT_VERSION: i32 = 2;
 pub const PACK_FILENAME: &str = "english.sqlite3";
 pub const ATTRIBUTION: &str =
     "English Wiktionary contributors · extracted by Wiktextract via Kaikki";
@@ -29,6 +32,7 @@ pub struct SensePosition {
 }
 
 pub struct Entry {
+    pub language: Language,
     pub word: String,
     pub sections: Vec<Section>,
 }

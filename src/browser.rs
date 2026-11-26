@@ -4,6 +4,7 @@ mod meanings;
 mod note;
 pub(crate) mod notebook;
 mod page;
+mod passage;
 mod pronunciations;
 mod quiz;
 pub(crate) mod study;
@@ -22,6 +23,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListState, Padding, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use dfine::{Dictionary, Entry, Headword, SensePosition};
@@ -52,6 +54,11 @@ struct Reader {
 
 impl Reader {
     fn listen(&mut self) {
+        let entry = self.page.entry();
+        if entry.language == dfine::Language::Spanish {
+            self.playback.toggle(entry.language, &entry.word, None);
+            return;
+        }
         let picker = Pronunciations::new(self.page.entry(), self.page.visible_sense());
         if picker.needs_choice() {
             self.panel = ReaderPanel::Sounds(picker);
@@ -78,7 +85,9 @@ impl Reader {
 
     fn toggle_favourite(&mut self) {
         let on = !self.favourite;
-        match Bookmarks::locate().and_then(|s| s.set_favourite(self.page.entry(), on)) {
+        match Bookmarks::locate(self.page.entry().language)
+            .and_then(|s| s.set_favourite(self.page.entry(), on))
+        {
             Ok(()) => {
                 self.favourite = on;
                 self.notify(if on {
@@ -91,7 +100,17 @@ impl Reader {
         }
     }
 
-    fn panel_key(&mut self, key: KeyEvent) {
+    fn add_note(&mut self, card: Option<&crate::bookmarks::Card>, passage: Option<&str>) {
+        let entry = self.page.entry();
+        let mut editor = note::NoteEditor::new(entry.language, &entry.word, card);
+        if let Some(text) = passage {
+            editor.set_passage(text);
+        }
+        self.playback = Playback::Idle;
+        self.editor = Some(editor);
+    }
+
+    fn panel_key(&mut self, key: KeyEvent, passage: Option<&str>) {
         if key.code == KeyCode::Esc {
             self.panel = ReaderPanel::Article;
             self.playback = Playback::Idle;
@@ -102,12 +121,15 @@ impl Reader {
             ReaderPanel::Save(picker) => {
                 if key.code == KeyCode::Char('n') {
                     if let Some((card, _)) = picker.chosen() {
-                        self.editor = Some(note::NoteEditor::new(&card.word, Some(card)));
+                        let card = card.clone();
+                        self.add_note(Some(&card), passage);
                     }
                 } else if key.code != KeyCode::Enter {
                     picker.list.key(key.code);
                 } else if let Some((card, position)) = picker.chosen() {
-                    match Bookmarks::locate().and_then(|store| store.save(card)) {
+                    match Bookmarks::locate(card.language)
+                        .and_then(|store| store.save(card, passage))
+                    {
                         Ok(added) => {
                             self.page.focus(position);
                             self.panel = ReaderPanel::Article;
@@ -145,9 +167,12 @@ impl Reader {
             button,
         );
         if matches!(self.playback, Playback::Failed(_)) {
-            if let Some(message) = ["Check audio output", "No audio"]
-                .into_iter()
-                .find(|text| text.width() <= usize::from(controls.width))
+            if let Some(message) = [
+                crate::speech::output_hint(self.page.entry().language),
+                "No audio",
+            ]
+            .into_iter()
+            .find(|text| text.width() <= usize::from(controls.width))
             {
                 frame.render_widget(Line::styled(message, Style::new().yellow()), controls);
             }
@@ -209,6 +234,7 @@ struct Browser<'a> {
     listen_button: Rect,
     meanings: meanings::Meanings,
     by_meaning: bool,
+    passage: Option<passage::Passage>,
     study: Option<study::Study>,
 }
 
@@ -230,6 +256,7 @@ impl<'a> Browser<'a> {
             readers: Vec::new(),
             meanings: meanings::Meanings::new(path),
             by_meaning,
+            passage: None,
             study: None,
             listen_button: Rect::default(),
         };
@@ -282,7 +309,7 @@ impl<'a> Browser<'a> {
         if let Some(previous) = self.readers.last_mut() {
             previous.playback = Playback::Idle;
         }
-        let favourite = Bookmarks::locate()
+        let favourite = Bookmarks::locate(entry.language)
             .and_then(|store| store.is_favourite(&entry.word))
             .unwrap_or(false);
         let mut page = page::Page::new(entry, true);
@@ -343,8 +370,8 @@ impl<'a> Browser<'a> {
             if !study.key(key) {
                 self.study = None;
                 if let Some(reader) = self.readers.last_mut()
-                    && let Ok(on) =
-                        Bookmarks::locate().and_then(|s| s.is_favourite(&reader.page.entry().word))
+                    && let Ok(on) = Bookmarks::locate(self.dict.language)
+                        .and_then(|s| s.is_favourite(&reader.page.entry().word))
                 {
                     reader.favourite = on;
                 }
@@ -381,22 +408,45 @@ impl<'a> Browser<'a> {
                 r.playback = Playback::Idle;
                 r.page.entry().word.as_str()
             });
-            self.study = Some(study::Study::open(start, word));
+            self.study = Some(study::Study::open(start, Some(self.dict.language), word));
             return Ok(true);
         }
+        if self.readers.is_empty()
+            && let Some(view) = &mut self.passage
+        {
+            match view.key(self.dict, key)? {
+                passage::Action::Stay => {}
+                passage::Action::Close => self.passage = None,
+                passage::Action::Open(word, action) => {
+                    self.open(&word)?;
+                    if action != KeyCode::Enter {
+                        return self.key(action.into());
+                    }
+                }
+            }
+            return Ok(true);
+        }
+        if self.readers.is_empty() && ctrl && key.code == KeyCode::Char('l') {
+            self.passage = Some(passage::Passage::new(self.dict, &self.input.text)?);
+            return Ok(true);
+        }
+        let line = self.passage.as_ref().map(passage::Passage::original);
         if let Some(reader) = self.readers.last_mut() {
             if !matches!(reader.panel, ReaderPanel::Article) {
                 if key.code == KeyCode::Char('q') {
                     return Ok(false);
                 }
-                reader.panel_key(key);
+                reader.panel_key(key, line);
                 return Ok(true);
             }
             match key.code {
                 KeyCode::Esc => {
                     self.readers.pop();
                 }
-                KeyCode::Char('/') => self.readers.clear(),
+                KeyCode::Char('/') => {
+                    self.readers.clear();
+                    self.passage = None;
+                }
                 KeyCode::Char('q') => return Ok(false),
                 KeyCode::Char('f')
                     if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
@@ -406,8 +456,7 @@ impl<'a> Browser<'a> {
                 KeyCode::Char('n')
                     if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
                 {
-                    reader.playback = Playback::Idle;
-                    reader.editor = Some(note::NoteEditor::new(&reader.page.entry().word, None));
+                    reader.add_note(None, line);
                 }
                 KeyCode::Char('s')
                     if key.modifiers.is_empty() && key.kind == KeyEventKind::Press =>
@@ -455,20 +504,9 @@ impl<'a> Browser<'a> {
                 self.by_meaning = false;
             } else if let Some(hit) = self.meanings.key(key) {
                 let position = hit.position;
-                if let Some(word) = self.dict.exact(&hit.word.word)?
-                    && word.word == hit.word.word
-                {
-                    let entry = self.dict.entry(&word)?;
-                    if entry.sections.get(position.section).is_some_and(|section| {
-                        section.part == hit.part
-                            && section
-                                .senses
-                                .get(position.sense)
-                                .is_some_and(|s| s.gloss == hit.gloss)
-                    }) {
-                        self.read(entry, Some(position))?;
-                        return Ok(true);
-                    }
+                if let Some(entry) = self.dict.meaning_entry(hit)? {
+                    self.read(entry, Some(position))?;
+                    return Ok(true);
                 }
                 self.meanings.pack_changed();
             }
@@ -482,6 +520,8 @@ impl<'a> Browser<'a> {
                 KeyCode::Enter => {
                     if let Some(index) = self.selection.selected() {
                         self.open(&self.matches[index].clone())?;
+                    } else if self.input.text.unicode_words().nth(1).is_some() {
+                        self.passage = Some(passage::Passage::new(self.dict, &self.input.text)?);
                     }
                 }
                 _ if self.input.edit(key) => self.search()?,
@@ -587,6 +627,10 @@ impl<'a> Browser<'a> {
             return;
         }
 
+        if let Some(view) = &mut self.passage {
+            view.draw(frame, content, footer);
+            return;
+        }
         if self.by_meaning {
             self.meanings.draw(frame, content, footer);
             return;
@@ -594,7 +638,16 @@ impl<'a> Browser<'a> {
 
         let [search, body] =
             Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(content);
-        draw_input(frame, search, "Search", &self.input);
+        draw_input(
+            frame,
+            search,
+            if self.dict.language.is_english() {
+                "Search"
+            } else {
+                self.dict.language.name()
+            },
+            &self.input,
+        );
         if area.width >= 66 {
             let [list, entry] = Layout::horizontal([
                 Constraint::Length((area.width / 3).clamp(20, 32)),
@@ -617,6 +670,7 @@ impl<'a> Browser<'a> {
         let help: &[(&str, &str)] = if self.matches.is_empty() {
             &[
                 ("Tab", "meaning"),
+                ("Ctrl+L", "line"),
                 ("Ctrl+N", "My words"),
                 ("Ctrl+B", "saved"),
                 ("Esc", "quit"),
@@ -626,6 +680,7 @@ impl<'a> Browser<'a> {
                 ("↑↓", "select"),
                 ("Enter", "read"),
                 ("Tab", "meaning"),
+                ("Ctrl+L", "line"),
                 ("Ctrl+N", "My words"),
                 ("Ctrl+B", "saved"),
                 ("Esc", "quit"),
@@ -678,7 +733,11 @@ impl<'a> Browser<'a> {
                 }
                 mouse_enabled = reading;
             }
-            let timeout = self.readers.last_mut().and_then(Reader::refresh);
+            let timeout = if let Some(reader) = self.readers.last_mut() {
+                reader.refresh()
+            } else {
+                self.passage.as_mut().and_then(|p| p.playback.refresh())
+            };
             let timeout = if self.study.is_none()
                 && self.by_meaning
                 && self.readers.is_empty()
@@ -704,8 +763,15 @@ impl<'a> Browser<'a> {
                         if let Some(editor) = &mut reader.editor {
                             editor.paste(&text);
                         }
+                    } else if let Some(view) = &mut self.passage {
+                        view.paste(self.dict, &text)?;
                     } else if self.by_meaning {
                         self.meanings.paste(&text);
+                    } else if self.dict.language == dfine::Language::Spanish
+                        && self.input.text.is_empty()
+                        && text.unicode_words().nth(1).is_some()
+                    {
+                        self.passage = Some(passage::Passage::new(self.dict, &text)?);
                     } else {
                         self.input.paste(&text);
                         self.search()?;
@@ -746,8 +812,17 @@ fn draw_controls(frame: &mut Frame, area: Rect, actions: &[(&str, &str)]) {
     frame.render_widget(line, area);
 }
 
-pub fn run(dict: &Dictionary, path: &Path, initial: Option<&str>, by_meaning: bool) -> Result<()> {
-    let mut app = Browser::new(dict, path, initial, by_meaning)?;
+pub fn run(
+    dict: &Dictionary,
+    path: &Path,
+    initial: Option<&str>,
+    by_meaning: bool,
+    line: bool,
+) -> Result<()> {
+    let mut app = Browser::new(dict, path, if line { None } else { initial }, by_meaning)?;
+    if line {
+        app.passage = Some(passage::Passage::new(dict, initial.unwrap_or(""))?);
+    }
     terminal_session(|terminal| app.event_loop(terminal))
 }
 

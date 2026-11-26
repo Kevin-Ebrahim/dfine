@@ -113,8 +113,9 @@ pub fn lines(entry: &Entry, full: bool) -> Vec<ArticleLine<'_>> {
         let page = entry.word.replace(' ', "_");
         out.push(ArticleLine::Blank);
         out.push(ArticleLine::Source(format!(
-            "https://en.wiktionary.org/wiki/{}#English",
-            utf8_percent_encode(&page, SEGMENT)
+            "https://en.wiktionary.org/wiki/{}#{}",
+            utf8_percent_encode(&page, SEGMENT),
+            entry.language.name()
         )));
     } else if total > shown {
         out.push(ArticleLine::Blank);

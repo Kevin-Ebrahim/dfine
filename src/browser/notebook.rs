@@ -2,6 +2,7 @@ use std::io::Write;
 
 use anyhow::Result;
 use crossterm::event::KeyCode;
+use dfine::Language;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
@@ -75,18 +76,30 @@ fn items(record: &PersonalWord) -> impl Iterator<Item = Item<'_>> {
         .chain(record.favourite.then_some(Item::Favourite))
 }
 
-pub fn print(mut out: impl Write) -> Result<()> {
-    for (i, (word, record)) in Bookmarks::locate()?.words()?.iter().enumerate() {
+pub fn print(mut out: impl Write, filter: Option<Language>) -> Result<()> {
+    for (i, (word, record)) in Bookmarks::words_in(filter)?.iter().enumerate() {
         if i != 0 {
             writeln!(out)?;
         }
-        writeln!(out, "{}{word}", if record.favourite { "★ " } else { "" })?;
+        writeln!(
+            out,
+            "{}{word}{}",
+            if record.favourite { "★ " } else { "" },
+            language_suffix(record.language)
+        )?;
         for item in items(record).filter(|item| !matches!(item, Item::Favourite)) {
             writeln!(out, "{}", item.text())?;
         }
     }
     out.flush()?;
     Ok(())
+}
+
+pub(super) fn language_suffix(language: Language) -> &'static str {
+    match language {
+        Language::Spanish => " · Spanish",
+        Language::English => "",
+    }
 }
 
 struct Detail {
@@ -98,6 +111,7 @@ struct Detail {
 }
 
 pub(super) struct Notebook {
+    filter: Option<Language>,
     words: Vec<(String, PersonalWord)>,
     favourites_only: bool,
     selection: ListState,
@@ -105,16 +119,25 @@ pub(super) struct Notebook {
 }
 
 impl Notebook {
-    pub fn open(preselect: Option<&str>, favourites_only: bool) -> Result<Self> {
-        let mut words = Bookmarks::locate()?.words()?;
+    pub fn open(
+        filter: Option<Language>,
+        preselect: Option<(Language, &str)>,
+        favourites_only: bool,
+    ) -> Result<Self> {
+        let mut words = Bookmarks::words_in(filter)?;
         if favourites_only {
             words.retain(|(_, data)| data.favourite);
         }
         let selected = preselect
-            .and_then(|word| words.iter().position(|(w, _)| w == word))
+            .and_then(|(lang, word)| {
+                words
+                    .iter()
+                    .position(|(w, data)| w == word && data.language == lang)
+            })
             .or_else(|| (!words.is_empty()).then_some(0));
         Ok(Self {
             words,
+            filter,
             favourites_only,
             selection: ListState::default().with_selected(selected),
             detail: None,
@@ -135,7 +158,7 @@ impl Notebook {
             .unwrap_or(fallback)
             .min(items(record).count().saturating_sub(1));
         let entry = if record.favourite {
-            Bookmarks::locate()?
+            Bookmarks::locate(record.language)?
                 .favourite_entry(word)?
                 .map(|e| Page::new(e, true))
         } else {
@@ -151,18 +174,18 @@ impl Notebook {
         Ok(())
     }
 
+    fn selected_word(&self) -> Option<(Language, &str)> {
+        self.selection
+            .selected()
+            .map(|i| (self.words[i].1.language, self.words[i].0.as_str()))
+    }
+
     pub fn reload(&mut self, note_id: Option<i64>) -> Result<()> {
-        let word = self.selection.selected().map(|i| self.words[i].0.clone());
-        let detail_index = self
-            .detail
-            .as_ref()
-            .and_then(|detail| detail.selection.selected());
-        let mut next = Self::open(word.as_deref(), self.favourites_only)?;
+        let selected = self.selected_word();
+        let detail_index = self.detail.as_ref().and_then(|d| d.selection.selected());
+        let mut next = Self::open(self.filter, selected, self.favourites_only)?;
         if let Some(index) = detail_index
-            && next
-                .selection
-                .selected()
-                .is_some_and(|i| Some(&next.words[i].0) == word.as_ref())
+            && selected == next.selected_word()
         {
             next.open_detail(note_id, index)?;
         }
@@ -172,8 +195,7 @@ impl Notebook {
 
     pub fn key(&mut self, key: KeyCode) -> Result<Option<NoteEditor>> {
         if key == KeyCode::Char('f') && self.is_index() {
-            let word = self.selection.selected().map(|i| self.words[i].0.as_str());
-            *self = Self::open(word, !self.favourites_only)?;
+            *self = Self::open(self.filter, self.selected_word(), !self.favourites_only)?;
             return Ok(None);
         }
         let Some(index) = self.selection.selected() else {
@@ -183,7 +205,9 @@ impl Notebook {
         let Some(detail) = &mut self.detail else {
             match key {
                 KeyCode::Enter => self.open_detail(None, 0)?,
-                KeyCode::Char('n') => return Ok(Some(NoteEditor::new(word, None))),
+                KeyCode::Char('n') => {
+                    return Ok(Some(NoteEditor::new(record.language, word, None)));
+                }
                 _ => move_list(&mut self.selection, key, self.words.len()),
             }
             return Ok(None);
@@ -195,7 +219,7 @@ impl Notebook {
         if detail.confirming {
             detail.confirming = false;
             if key == KeyCode::Char('y') {
-                let store = Bookmarks::locate()?;
+                let store = Bookmarks::locate(record.language)?;
                 match item {
                     Item::Note(note) => store.remove_note(note)?,
                     Item::Sense(card) => store.remove(card)?,
@@ -212,11 +236,11 @@ impl Notebook {
                     Item::Sense(card) => Some(card),
                     _ => None,
                 };
-                return Ok(Some(NoteEditor::new(word, sense)));
+                return Ok(Some(NoteEditor::new(record.language, word, sense)));
             }
             KeyCode::Char('e') => {
                 if let Item::Note(note) = item {
-                    return Ok(Some(NoteEditor::edit(word, note)));
+                    return Ok(Some(NoteEditor::edit(record.language, word, note)));
                 }
             }
             KeyCode::Delete => detail.confirming = true,
@@ -251,7 +275,10 @@ impl Notebook {
             let star = if record.favourite { "★ " } else { "" };
             frame.render_widget(
                 Line::styled(
-                    format!("My words · {star}{word}"),
+                    format!(
+                        "My words · {star}{word}{}",
+                        language_suffix(record.language)
+                    ),
                     Style::new().bold().cyan(),
                 ),
                 title,
@@ -322,7 +349,16 @@ impl Notebook {
         } else {
             "My words"
         };
-        frame.render_widget(Line::styled(heading, Style::new().bold().cyan()), title);
+        frame.render_widget(
+            Line::styled(
+                format!(
+                    "{heading}{}",
+                    self.filter.map(language_suffix).unwrap_or("")
+                ),
+                Style::new().bold().cyan(),
+            ),
+            title,
+        );
         let filter = (
             "f",
             if self.favourites_only {
@@ -350,6 +386,7 @@ impl Notebook {
                 "{} {word}",
                 if record.favourite { "★" } else { " " }
             ));
+            line.push_span(language_suffix(record.language));
             let mut counts = Vec::new();
             for (n, label) in [(record.notes.len(), "note"), (record.senses.len(), "sense")] {
                 if n != 0 {

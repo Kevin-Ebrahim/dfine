@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
-use dfine::{Entry, lookup_key};
+use dfine::{Entry, Language};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Bookmarks, Card};
@@ -35,6 +35,7 @@ pub struct Note {
 
 #[derive(Default)]
 pub struct PersonalWord {
+    pub language: Language,
     pub favourite: bool,
     pub senses: Vec<Card>,
     pub notes: Vec<Note>,
@@ -83,9 +84,13 @@ impl Bookmarks {
             }
         }
         tx.commit()?;
-        let mut words: Vec<_> = words.into_iter().collect();
-        words.sort_by_cached_key(|(word, _)| lookup_key(word));
-        Ok(words)
+        Ok(words
+            .into_iter()
+            .map(|(word, mut data)| {
+                data.language = self.language;
+                (word, data)
+            })
+            .collect())
     }
 
     pub fn is_favourite(&self, word: &str) -> Result<bool> {
@@ -139,6 +144,7 @@ impl Bookmarks {
         sections
             .map(|json| {
                 Ok(Entry {
+                    language: self.language,
                     word: word.to_owned(),
                     sections: serde_json::from_str(&json)?,
                 })
@@ -221,6 +227,7 @@ mod tests {
     fn legacy_bookmarks_and_personal_notes_keep_their_own_meanings() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Bookmarks {
+            language: Language::English,
             path: dir.path().join("saved.sqlite3"),
         };
         let db = Connection::open(&store.path)?;
@@ -279,6 +286,7 @@ mod tests {
     fn stale_editors_cannot_overwrite_or_remove_a_newer_note() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Bookmarks {
+            language: Language::English,
             path: dir.path().join("saved.sqlite3"),
         };
         assert!(

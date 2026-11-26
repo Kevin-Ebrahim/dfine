@@ -1,6 +1,6 @@
 # dfine
 
-Look up an English word from your shell, or open a keyboard-driven dictionary to explore. Both modes read the same local SQLite pack and work offline.
+Look up English or Spanish words from your shell, or open a keyboard-driven dictionary to explore. Definitions are in English. Each language has a local pack for offline reading.
 
 ```sh
 dfine bank                 # compact definition
@@ -36,6 +36,23 @@ The bundled US English voice approximates supported IPA sounds. A single reading
 
 Exact spelling takes priority, so `Polish` and `polish` open different entries. A compact entry shows up to two senses for each of the first three parts of speech. Pronunciations appear beside the meanings they apply to. Suggestions prefer standard spellings and can recover some two-letter mistakes in longer words. With `-i`, an unknown word opens the search results so you can edit it or choose a suggestion.
 
+## Read Spanish
+
+```sh
+dfine --lang es --install
+dfine --lang es riendas
+dfine --lang es --line 'Llegaron a caballo.'
+dfine --lang es
+```
+
+*Riendas* shows “reins” and links to *rienda*. The line above gives two readings, *llegaron* (“they arrived”, from *llegar*) and *a caballo* (“on horseback”). A line shows the first dictionary meaning for each word or recognised expression. Open an entry for other senses and usage labels, such as the polite Mexican use of *¿Mande?*. If you type `senor`, dfine can restore the missing mark and find *señor*. Exact spellings take precedence, so *si* (“if”) and *sí* (“yes”) have separate entries.
+
+In the Spanish browser, paste a line into an empty search field or press **Ctrl+L** to type one. Use **↑/↓** to choose a word or phrase, **Enter** to open it and **Esc** to return to the same place in the line. To start there from the shell, use `dfine --lang es -i --line 'Llegaron a caballo.'`. To read from a pipe, use `dfine --lang es --line`.
+
+Press **p** to hear the selection in Latin American Spanish, or use `dfine --lang es --say 'a caballo'`. Spanish audio uses the offline `espeak-ng` executable on your PATH or beside `dfine`. For a portable voice, put its `espeak-ng-data` directory beside that executable too. [eSpeak NG](https://github.com/espeak-ng/espeak-ng)
+
+Press **s**, choose a sense and press **Enter** to save it with the original line. Press **n** to add a note with the passage already filled in. Use *Source* for the book and page. **f** favourites the word. `dfine --my-words` shows both languages, and `dfine --lang es --my-words` or `dfine --lang es --quiz` selects Spanish. From inside the reader, the notebook and quiz use the active language.
+
 ## My words
 
 Press **f** in an entry to favourite it. Press **m** in the reader, **Ctrl+N** in search, or run `dfine --my-words` (also `dfine --profile`) to open your notebook. Choose a word with **↑/↓** and **Enter**. The **f** key in the notebook list shows only favourites, and pressing it again shows all words.
@@ -46,7 +63,7 @@ Each word can hold several dated notes. In the notebook, select a note to read i
 
 ## Save a sense and quiz yourself
 
-Press **s** in an entry, choose the definition with **↑/↓**, and press **Enter** to save it. The preview includes its example when one is available. Bookmarks keep a copy of the word, part of speech, IPA, labels, definition and example in `$XDG_DATA_HOME/dfine/saved.sqlite3` (normally `~/.local/share/dfine/saved.sqlite3`). They remain readable after replacing or removing the dictionary pack.
+Press **s** in an entry, choose the definition with **↑/↓**, and press **Enter** to save it. The preview includes its example when one is available. Bookmarks keep a copy of the word, part of speech, IPA, labels, definition and example. The notebook lives under `$XDG_DATA_HOME/dfine` (normally `~/.local/share/dfine`), in `saved.sqlite3` for English and `saved-es.sqlite3` for Spanish. Both remain readable after replacing or removing a dictionary pack.
 
 Press **b** in the reader, press **Ctrl+B** in search, or run `dfine --saved` to browse bookmarks. **Delete** removes the selected sense. Piping `dfine --saved` prints the saved entries as plain text.
 
@@ -67,6 +84,8 @@ Bare `dfine --install` offers to install `english.sqlite3.gz` or `english.sqlite
 
 The installer checks the new pack before replacing the current one. It stores the dictionary in `$XDG_DATA_HOME/dfine/english.sqlite3` (normally `~/.local/share/dfine/english.sqlite3`). For a portable installation, place `english.sqlite3` next to the executable. To select a different pack, use `--dictionary PATH` or set `DFINE_DICTIONARY`. The command-line option takes priority.
 
+Spanish uses `spanish.sqlite3` in the same locations. If there is no portable Spanish pack, `dfine --lang es --install` offers to download the Spanish extract from Kaikki and builds the pack locally. You can also supply a prepared SQLite pack with `dfine --lang es --install PATH`. [Kaikki’s Spanish dictionary](https://kaikki.org/dictionary/Spanish/index.html)
+
 A successful lookup exits with status **0**. A missing word exits with **1** and writes suggestions to stderr when available. Usage, pack, audio and terminal errors exit with **2**. Definition output is plain text.
 
 ## Build a full pack
@@ -85,8 +104,17 @@ target/release/dfine bank
 
 To distribute the pack, run `gzip -nc target/release/english.sqlite3 > english.sqlite3.gz`. Recipients can install that file with `dfine --install`.
 
+The same builder accepts `--lang es` for either the full extract above or the Spanish-only extract. You can try it with the included Spanish sample.
+
+```sh
+target/release/dfine-pack --lang es examples/spanish.jsonl --snapshot 2026-10-01 -o target/sample-es.sqlite3
+target/release/dfine --lang es -d target/sample-es.sqlite3 --line 'Llegaron a caballo.'
+```
+
 ## Credits
 
-The sample and dictionary packs contain material by English Wiktionary contributors, extracted by Wiktextract and distributed by Kaikki. The included sample comes from the October 1, 2026 dump. The pack keeps definitions, grammatical labels, a pronunciation when available, and up to one usage example per sense. Full entries link to the original page and its contributor history. The adapted dictionary data is available under CC BY-SA 4.0. [Wiktionary copyrights](https://en.wiktionary.org/wiki/Wiktionary:Copyrights) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) · [Wiktextract](https://github.com/tatuylonen/wiktextract)
+The samples and dictionary packs contain material by English Wiktionary contributors, extracted by Wiktextract and distributed by Kaikki. The samples come from the October 1, 2026 dump. The pack keeps definitions, grammatical labels, a pronunciation when available, and up to one usage example per sense. Full entries link to the original page and its contributor history. The adapted dictionary data is available under CC BY-SA 4.0. [Wiktionary copyrights](https://en.wiktionary.org/wiki/Wiktionary:Copyrights) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) · [Wiktextract](https://github.com/tatuylonen/wiktextract)
 
-The voice uses flite-rs and speech data from Carnegie Mellon University and the University of Edinburgh. Include the [speech license and notices](licenses/flite-rs/) when distributing the binary.
+English pronunciation uses flite-rs and speech data from Carnegie Mellon University and the University of Edinburgh. Include the speech license and notices when distributing the binary. [Speech license and notices](licenses/flite-rs/)
+
+English readings for Spanish word forms use inflection data derived from Wiktionary by the `english` crate. [english](https://github.com/gold-silver-copper/english)

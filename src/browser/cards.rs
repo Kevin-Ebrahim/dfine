@@ -75,7 +75,15 @@ impl CardList {
                     },
                     Style::new().bold(),
                 ),
-                Span::raw(format!("  {}", c.gloss)),
+                Span::raw(format!(
+                    "{}  {}",
+                    if show_word {
+                        super::notebook::language_suffix(c.language)
+                    } else {
+                        ""
+                    },
+                    c.gloss
+                )),
             ])
         });
         frame.render_stateful_widget(

@@ -4,13 +4,13 @@ mod browser;
 mod speech;
 mod storage;
 
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Result, ensure};
 use clap::Parser;
-use dfine::{ATTRIBUTION, DATA_LICENSE, Dictionary};
+use dfine::{ATTRIBUTION, DATA_LICENSE, Dictionary, Language};
 
 #[derive(Parser)]
 #[command(
@@ -19,6 +19,9 @@ use dfine::{ATTRIBUTION, DATA_LICENSE, Dictionary};
     after_help = "With no word, open the interactive browser.\nSet DFINE_DICTIONARY to use a specific SQLite pack."
 )]
 struct Args {
+    /// Dictionary language. Filters saved words and quizzes when specified.
+    #[arg(long, value_enum, value_name = "en|es")]
+    lang: Option<Language>,
     /// Word or phrase to look up.
     #[arg(value_name = "WORD")]
     word: Vec<String>,
@@ -28,12 +31,15 @@ struct Args {
     /// Open a word in the interactive reader.
     #[arg(short, long, conflicts_with_all = ["all", "info", "install"])]
     interactive: bool,
-    /// Speak a word or phrase aloud with the bundled English voice.
+    /// Speak a word or phrase aloud in the selected language.
     #[arg(long, requires = "word", conflicts_with_all = ["all", "interactive", "info", "install"])]
     say: bool,
     /// Speak this English IPA transcription instead of reading the spelling.
     #[arg(long, requires = "say", value_name = "IPA")]
     ipa: Option<String>,
+    /// Explore a line as dictionary words and phrases.
+    #[arg(long, conflicts_with_all = ["all", "say", "reverse", "quiz", "saved", "my_words", "info", "install"])]
+    line: bool,
     /// Find words by describing their meaning.
     #[arg(short, long, conflicts_with_all = ["all", "say", "info", "install"])]
     reverse: bool,
@@ -49,7 +55,7 @@ struct Args {
     /// Read this SQLite dictionary.
     #[arg(short, long, value_name = "PATH", conflicts_with = "install")]
     dictionary: Option<PathBuf>,
-    /// Install the English dictionary, or supply a pack file or URL.
+    /// Install the selected dictionary, or supply a pack file or URL.
     #[arg(long, num_args = 0..=1, value_name = "PATH|URL", conflicts_with_all = ["word", "info"])]
     install: Option<Option<PathBuf>>,
     /// Show the active dictionary, snapshot and attribution.
@@ -58,8 +64,9 @@ struct Args {
 }
 
 fn run(args: Args) -> Result<ExitCode> {
+    let lang = args.lang.unwrap_or_default();
     if let Some(source) = args.install {
-        let Some(path) = storage::install(source.as_deref())? else {
+        let Some(path) = storage::install(source.as_deref(), lang)? else {
             eprintln!("Installation cancelled.");
             return Ok(ExitCode::from(1));
         };
@@ -77,16 +84,19 @@ fn run(args: Args) -> Result<ExitCode> {
             } else {
                 Start::Saved
             };
-            browser::study::run(start)?;
+            browser::study::run(start, args.lang)?;
         } else if args.my_words {
-            browser::notebook::print(io::BufWriter::new(io::stdout().lock()))?;
+            browser::notebook::print(io::BufWriter::new(io::stdout().lock()), args.lang)?;
         } else {
             ensure!(!args.quiz, "the quiz needs an interactive terminal");
-            let cards = bookmarks::Bookmarks::locate()?.list()?;
+            let cards = bookmarks::Bookmarks::cards_in(args.lang)?;
             let mut out = io::BufWriter::new(io::stdout().lock());
             for (i, card) in cards.iter().enumerate() {
                 if i > 0 {
                     writeln!(out)?;
+                }
+                if !card.language.is_english() {
+                    writeln!(out, "{}", card.language.name())?;
                 }
                 for line in article::lines(&card.entry(), true) {
                     writeln!(out, "{line}")?;
@@ -96,13 +106,17 @@ fn run(args: Args) -> Result<ExitCode> {
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let term = args.word.join(" ");
-    let interactive = args.interactive || (!args.info && args.word.is_empty());
+    let piped_line = args.line && args.word.is_empty() && !io::stdin().is_terminal();
+    let mut term = args.word.join(" ");
+    if piped_line {
+        io::stdin().lock().read_to_string(&mut term)?;
+    }
+    let interactive = args.interactive || (!args.info && args.word.is_empty() && !piped_line);
     if !args.word.is_empty() {
         ensure!(!term.trim().is_empty(), "enter a word or phrase");
     }
     if args.say {
-        speech::say(term.trim(), args.ipa.as_deref())?;
+        speech::say(lang, term.trim(), args.ipa.as_deref())?;
         return Ok(ExitCode::SUCCESS);
     }
     if interactive {
@@ -111,7 +125,32 @@ fn run(args: Args) -> Result<ExitCode> {
             "the browser needs an interactive terminal; use dfine WORD for plain text"
         );
     }
-    let path = storage::locate(args.dictionary)?;
+    let path = storage::locate(args.dictionary, lang)?;
+    let dict = Dictionary::open_for(&path, lang)?;
+    if args.line && !interactive {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for term in dict.passage(&term)? {
+            let gloss = if let Some(word) = term.word {
+                let entry = dict.entry(&word)?;
+                entry
+                    .sections
+                    .into_iter()
+                    .flat_map(|s| s.senses)
+                    .next()
+                    .map(|s| s.gloss)
+            } else {
+                None
+            };
+            writeln!(
+                out,
+                "{}  {}",
+                term.text,
+                gloss.as_deref().unwrap_or("No dictionary entry")
+            )?;
+        }
+        out.flush()?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if args.reverse && !interactive {
         let index = dfine::ReverseLookup::open(&path, || eprintln!("Indexing definitions…"))?;
         let hits = index.search(&term, 12)?;
@@ -126,11 +165,15 @@ fn run(args: Args) -> Result<ExitCode> {
         out.flush()?;
         return Ok(ExitCode::SUCCESS);
     }
-    let dict = Dictionary::open(&path)?;
     if args.info {
         writeln!(
             io::stdout().lock(),
-            "English Wiktionary · {} headwords\nSnapshot {}\n{}\n{}\n{}",
+            "{} · {} headwords\nSnapshot {}\n{}\n{}\n{}",
+            if lang.is_english() {
+                "English Wiktionary"
+            } else {
+                "Spanish · English Wiktionary"
+            },
             dict.word_count,
             dict.snapshot,
             path.display(),
@@ -143,6 +186,7 @@ fn run(args: Args) -> Result<ExitCode> {
             &path,
             (!args.word.is_empty()).then_some(term.trim()),
             args.reverse,
+            args.line,
         )?;
     } else if let Some(word) = dict.exact(&term)? {
         let entry = dict.entry(&word)?;

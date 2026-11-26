@@ -62,7 +62,7 @@ impl Pronunciations {
             .first()
             .filter(|r| r.playable)
             .and_then(|r| entry.sections[r.meaning.section].ipa.as_deref());
-        playback.toggle(&entry.word, ipa);
+        playback.toggle(entry.language, &entry.word, ipa);
     }
 
     fn choose(&mut self, index: usize, playback: &mut Playback) {
@@ -76,6 +76,7 @@ impl Pronunciations {
         let reading = &self.readings[self.selected];
         if reading.playable {
             playback.toggle(
+                entry.language,
                 &entry.word,
                 entry.sections[reading.meaning.section].ipa.as_deref(),
             );

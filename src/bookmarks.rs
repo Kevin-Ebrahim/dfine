@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use dfine::{Entry, Section, Sense, SensePosition};
+use dfine::{Entry, Language, Section, Sense, SensePosition};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,8 @@ use crate::storage;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Card {
+    #[serde(default, skip_serializing_if = "Language::is_english")]
+    pub language: Language,
     pub word: String,
     pub part: String,
     pub ipa: Option<String>,
@@ -26,6 +28,7 @@ impl Card {
         let section = &entry.sections[position.section];
         let sense = &section.senses[position.sense];
         Self {
+            language: entry.language,
             word: entry.word.clone(),
             part: section.part.clone(),
             ipa: section.ipa.clone(),
@@ -37,6 +40,7 @@ impl Card {
 
     pub fn entry(&self) -> Entry {
         Entry {
+            language: self.language,
             word: self.word.clone(),
             sections: vec![Section {
                 part: self.part.clone(),
@@ -53,15 +57,44 @@ impl Card {
 }
 
 pub struct Bookmarks {
+    language: Language,
     path: PathBuf,
 }
 
 impl Bookmarks {
-    pub fn locate() -> Result<Self> {
+    pub fn locate(language: Language) -> Result<Self> {
         let dir = storage::data_dir().context("cannot locate saved senses; set XDG_DATA_HOME")?;
         Ok(Self {
-            path: dir.join("saved.sqlite3"),
+            language,
+            path: dir.join(match language {
+                Language::English => "saved.sqlite3",
+                Language::Spanish => "saved-es.sqlite3",
+            }),
         })
+    }
+
+    fn stores(filter: Option<Language>) -> impl Iterator<Item = Result<Self>> {
+        Language::ALL
+            .into_iter()
+            .filter(move |&l| filter.is_none_or(|f| f == l))
+            .map(Self::locate)
+    }
+
+    pub fn cards_in(filter: Option<Language>) -> Result<Vec<Card>> {
+        let mut cards = Vec::new();
+        for store in Self::stores(filter) {
+            cards.extend(store?.list()?);
+        }
+        Ok(cards)
+    }
+
+    pub fn words_in(filter: Option<Language>) -> Result<Vec<(String, PersonalWord)>> {
+        let mut words = Vec::new();
+        for store in Self::stores(filter) {
+            words.extend(store?.words()?);
+        }
+        words.sort_by_cached_key(|(word, data)| (dfine::lookup_key(word), data.language));
+        Ok(words)
     }
 
     fn reader(&self) -> Result<Option<Connection>> {
@@ -106,12 +139,24 @@ impl Bookmarks {
         Ok(result)
     }
 
-    pub fn save(&self, card: &Card) -> Result<bool> {
+    pub fn save(&self, card: &Card, passage: Option<&str>) -> Result<bool> {
         self.write(|db| {
-            Ok(db.execute(
+            let json = serde_json::to_string(card)?;
+            let added = db.execute(
                 "INSERT INTO bookmarks(card) VALUES (?1) ON CONFLICT(card) DO NOTHING",
-                [serde_json::to_string(card)?],
-            )? == 1)
+                [&json],
+            )?;
+            let encounter = if let Some(line) = passage.filter(|s| !s.trim().is_empty()) {
+                db.execute(
+                    "INSERT INTO notes(word,sense,body,source,passage,sentence)
+                    SELECT ?1,?2,'','',?3,'' WHERE NOT EXISTS
+                    (SELECT 1 FROM notes WHERE word=?1 AND sense=?2 AND passage=?3)",
+                    rusqlite::params![card.word, json, line],
+                )?
+            } else {
+                0
+            };
+            Ok(added + encounter > 0)
         })
     }
 
@@ -151,14 +196,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_saved_spanish_sense_keeps_each_distinct_encounter_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Bookmarks {
+            language: Language::Spanish,
+            path: tmp.path().join("saved-es.sqlite3"),
+        };
+        let card = Card {
+            language: Language::Spanish,
+            word: "a caballo".into(),
+            part: "adverb".into(),
+            ipa: None,
+            gloss: "on horseback".into(),
+            labels: vec![],
+            example: None,
+        };
+        let first = "Llegaron a caballo.";
+        let second = "Voy a caballo.";
+        assert!(store.save(&card, Some(first)).unwrap());
+        assert!(!store.save(&card, Some(first)).unwrap());
+        assert!(store.save(&card, Some(second)).unwrap());
+        let words = store.words().unwrap();
+        let (_, saved) = &words[0];
+        assert_eq!(saved.language, Language::Spanish);
+        assert_eq!(saved.senses.len(), 1);
+        assert_eq!(saved.notes.len(), 2);
+        assert_eq!(saved.notes[0].fields.passage, second);
+        assert_eq!(saved.notes[1].fields.passage, first);
+        assert_eq!(saved.notes[0].sense.as_ref().unwrap().gloss, card.gloss);
+    }
+
+    #[test]
     fn bookmarks_keep_distinct_examples_and_deduplicate_repeated_saves() {
         let dir = tempfile::tempdir().unwrap();
         let store = Bookmarks {
+            language: Language::English,
             path: dir.path().join("saved.sqlite3"),
         };
         assert!(store.list().unwrap().is_empty());
         assert!(!store.path.exists());
         let mut card = Card {
+            language: Language::English,
             word: "bass".into(),
             part: "noun".into(),
             gloss: "A low tone.".into(),
@@ -166,10 +244,10 @@ mod tests {
             labels: vec![],
             example: Some("First example.".into()),
         };
-        assert!(store.save(&card).unwrap());
-        assert!(!store.save(&card).unwrap());
+        assert!(store.save(&card, None).unwrap());
+        assert!(!store.save(&card, None).unwrap());
         card.example = Some("Second example.".into());
-        assert!(store.save(&card).unwrap());
+        assert!(store.save(&card, None).unwrap());
         assert_eq!(store.list().unwrap().len(), 2);
         store.remove(&card).unwrap();
         assert_eq!(
