@@ -17,6 +17,7 @@ pub(super) struct Page {
     offset: usize,
     starts: Vec<(usize, SensePosition)>,
     target: Option<SensePosition>,
+    focused: Option<SensePosition>,
 }
 
 impl Page {
@@ -30,15 +31,30 @@ impl Page {
             offset: 0,
             starts: Vec::new(),
             target: None,
+            focused: None,
         }
     }
 
-    pub fn word(&self) -> &str {
-        &self.entry.word
+    pub fn entry(&self) -> &Entry {
+        &self.entry
+    }
+
+    pub fn visible_sense(&self) -> SensePosition {
+        self.focused
+            .or_else(|| {
+                self.starts
+                    .iter()
+                    .rev()
+                    .find(|(row, _)| *row <= self.offset)
+                    .or(self.starts.first())
+                    .map(|(_, pos)| *pos)
+            })
+            .unwrap_or_default()
     }
 
     pub fn focus(&mut self, position: SensePosition) {
         self.target = Some(position);
+        self.focused = Some(position);
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
@@ -57,12 +73,23 @@ impl Page {
         }
         self.height = usize::from(area.height);
         self.offset = self.offset.min(self.rows.len().saturating_sub(self.height));
+        let focus_row = self.focused.and_then(|focus| {
+            self.starts
+                .iter()
+                .find(|(_, position)| *position == focus)
+                .map(|(row, _)| *row)
+        });
         for (y, line) in (area.y..area.bottom()).zip(&self.rows[self.offset..]) {
-            frame.render_widget(line, Rect::new(area.x, y, area.width, 1));
+            let rect = Rect::new(area.x, y, area.width, 1);
+            frame.render_widget(line, rect);
+            if focus_row == Some(self.offset + usize::from(y - area.y)) {
+                frame.buffer_mut().set_style(rect, Style::new().cyan());
+            }
         }
     }
 
     pub fn scroll(&mut self, delta: isize) {
+        self.focused = None;
         self.offset = self
             .offset
             .saturating_add_signed(delta)

@@ -14,7 +14,7 @@ dfine                      # interactive browser
 
 ## Try it from source
 
-Build with stable Rust and try the included 13-headword sample. Linux builds need `pkg-config` and the ALSA development files (`alsa-lib` on Arch, `libasound2-dev` on Debian or Ubuntu).
+Build with stable Rust and try the included 14-headword sample. Linux builds need `pkg-config` and the ALSA development files (`alsa-lib` on Arch, `libasound2-dev` on Debian or Ubuntu).
 
 ```sh
 cargo build --release --locked
@@ -25,7 +25,9 @@ target/release/dfine -d target/sample.sqlite3
 
 Type to search and use **↑/↓** to preview a headword. **Enter** opens the full entry. Scroll with **↑/↓** or **j/k**, or page with **PgUp/PgDn**. An entry such as *went* offers **Enter → go** to follow its base word. **Tab** cycles through additional links. **Esc** returns to the previous reading position or search selection. **q** quits the reader and **Esc** quits search.
 
-Click **Listen** or press **p** in the reader to hear the headword. Press it again to stop. The bundled US English voice speaks from the spelling and works offline. Words with several pronunciations can sound different from the IPA shown for a particular sense. The same voice works from the shell with `dfine --say WORD`, even without a pack.
+Click **Listen** or press **p** to hear a word offline. For a word with multiple readings, such as `dfine -i bass`, the reader shows the IPA beside the meanings. Click a reading or press its number to hear it. You can also choose with the arrows and play or stop with **Enter**. **Esc** returns to the entry.
+
+The bundled US English voice approximates supported IPA sounds. A single reading without usable IPA falls back to the spelling. In the comparison view, unsupported transcriptions are marked unavailable when selected. From the shell, `dfine --say bass` reads the spelling and `dfine --say --ipa '/bæs/' bass` speaks the specified reading. Both work without a pack.
 
 **Tab** in search switches between word and meaning lookup. In **Meaning**, type a description and press **Enter**. Choose a result with **↑/↓** and press **Enter** to read the matching sense. The first meaning lookup builds an offline index under `$XDG_CACHE_HOME/dfine` (normally `~/.cache/dfine`). It searches individual definitions using word stems and a small set of common synonyms. Replacing the pack builds a fresh index on the next meaning lookup.
 

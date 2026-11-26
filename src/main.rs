@@ -30,6 +30,9 @@ struct Args {
     /// Speak a word or phrase aloud with the bundled English voice.
     #[arg(long, requires = "word", conflicts_with_all = ["all", "interactive", "info", "install"])]
     say: bool,
+    /// Speak this English IPA transcription instead of reading the spelling.
+    #[arg(long, requires = "say", value_name = "IPA")]
+    ipa: Option<String>,
     /// Find words by describing their meaning.
     #[arg(short, long, conflicts_with_all = ["all", "say", "info", "install"])]
     reverse: bool,
@@ -59,7 +62,7 @@ fn run(args: Args) -> Result<ExitCode> {
         ensure!(!term.trim().is_empty(), "enter a word or phrase");
     }
     if args.say {
-        speech::say(term.trim())?;
+        speech::say(term.trim(), args.ipa.as_deref())?;
         return Ok(ExitCode::SUCCESS);
     }
     if interactive {

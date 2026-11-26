@@ -1,6 +1,7 @@
 mod input;
 mod meanings;
 mod page;
+mod pronunciations;
 
 use std::io;
 use std::path::Path;
@@ -20,6 +21,7 @@ use unicode_width::UnicodeWidthStr;
 
 use dfine::{Dictionary, Headword};
 use input::Input;
+use pronunciations::Pronunciations;
 
 use crate::speech::Playback;
 
@@ -30,9 +32,19 @@ struct Reader {
     links: Vec<Headword>,
     link_index: usize,
     playback: Playback,
+    sounds: Option<Pronunciations>,
 }
 
 impl Reader {
+    fn listen(&mut self) {
+        let picker = Pronunciations::new(self.page.entry(), self.page.visible_sense());
+        if picker.needs_choice() {
+            self.sounds = Some(picker);
+        } else {
+            picker.play_single(self.page.entry(), &mut self.playback);
+        }
+    }
+
     fn draw_footer(&self, frame: &mut Frame, footer: Rect) -> Rect {
         let [controls, _, button] = Layout::horizontal([
             Constraint::Min(0),
@@ -166,6 +178,7 @@ impl<'a> Browser<'a> {
             links,
             link_index: 0,
             playback: Playback::Idle,
+            sounds: None,
         });
         Ok(())
     }
@@ -208,6 +221,17 @@ impl<'a> Browser<'a> {
             return Ok(false);
         }
         if let Some(reader) = self.readers.last_mut() {
+            if let Some(picker) = &mut reader.sounds {
+                match key.code {
+                    KeyCode::Esc => {
+                        reader.sounds = None;
+                        reader.playback = Playback::Idle;
+                    }
+                    KeyCode::Char('q') => return Ok(false),
+                    _ => picker.key(key, reader.page.entry(), &mut reader.playback),
+                }
+                return Ok(true);
+            }
             match key.code {
                 KeyCode::Esc => {
                     self.readers.pop();
@@ -217,7 +241,7 @@ impl<'a> Browser<'a> {
                 KeyCode::Char('p')
                     if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
                 {
-                    reader.playback.toggle(reader.page.word());
+                    reader.listen();
                 }
                 KeyCode::Enter => {
                     if let Some(word) = reader.links.get(reader.link_index).cloned() {
@@ -280,13 +304,17 @@ impl<'a> Browser<'a> {
         let Some(reader) = self.readers.last_mut() else {
             return;
         };
+        if let Some(picker) = &mut reader.sounds {
+            picker.mouse(mouse, reader.page.entry(), &mut reader.playback);
+            return;
+        }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left)
                 if self
                     .listen_button
                     .contains(Position::new(mouse.column, mouse.row)) =>
             {
-                reader.playback.toggle(reader.page.word());
+                reader.listen();
             }
             MouseEventKind::ScrollDown => reader.page.scroll(3),
             MouseEventKind::ScrollUp => reader.page.scroll(-3),
@@ -307,6 +335,16 @@ impl<'a> Browser<'a> {
         let [content, footer] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
         if let Some(reader) = self.readers.last_mut() {
+            if let Some(picker) = &mut reader.sounds {
+                picker.draw(
+                    frame,
+                    reader.page.entry(),
+                    &reader.playback,
+                    content,
+                    footer,
+                );
+                return;
+            }
             reader.page.draw(frame, content);
             self.listen_button = reader.draw_footer(frame, footer);
             return;

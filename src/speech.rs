@@ -1,3 +1,5 @@
+pub mod ipa;
+
 use std::env;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -10,10 +12,17 @@ use rodio::cpal::Sample;
 use rodio::source::EmptyCallback;
 use rodio::{ChannelCount, CpalErrorKind, DeviceSinkBuilder, Player, SampleRate};
 
-pub fn say(word: &str) -> Result<()> {
+pub fn say(word: &str, ipa: Option<&str>) -> Result<()> {
     let mut voice = Engine::try_new().context("could not load the English voice")?;
     voice.select_voice("slt");
-    let audio = voice.synthesize(word);
+    let audio = match ipa {
+        Some(transcription) => {
+            let phones = ipa::phones(transcription)
+                .with_context(|| format!("unsupported English transcription {transcription:?}"))?;
+            voice.synthesize_phones(&phones)
+        }
+        None => voice.synthesize(word),
+    };
     ensure!(
         audio.samples.iter().any(|&sample| sample != 0),
         "no spoken form for {word:?}"
@@ -62,14 +71,19 @@ pub enum Playback {
 }
 
 impl Playback {
-    pub fn toggle(&mut self, word: &str) {
+    pub fn toggle(&mut self, word: &str, ipa: Option<&str>) {
         if matches!(self, Self::Playing(_)) {
             *self = Self::Idle;
             return;
         }
         let child = env::current_exe().and_then(|exe| {
-            Command::new(exe)
-                .args(["--say", "--", word])
+            let mut command = Command::new(exe);
+            command.arg("--say");
+            if let Some(ipa) = ipa {
+                command.arg("--ipa").arg(ipa);
+            }
+            command
+                .args(["--", word])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

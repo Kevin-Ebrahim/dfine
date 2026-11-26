@@ -93,6 +93,18 @@ fn say_plays_the_whole_phrase_without_a_dictionary_or_sound_card() {
     };
     let single = spoken_length(&["go"]);
     assert!(spoken_length(&["go", "go", "go", "go"]) > single * 2);
+    assert!(spoken_length(&["--ipa", "/beɪs/", "bass"]) > 0);
+    assert!(spoken_length(&["--ipa", "/bæs/", "bass"]) > 0);
+    let unsupported = cli(
+        &tmp.path().join("missing"),
+        &["--say", "--ipa", "/?/", "bass"],
+    );
+    assert_eq!(unsupported.status.code(), Some(2));
+    assert!(
+        String::from_utf8(unsupported.stderr)
+            .unwrap()
+            .contains("unsupported English transcription")
+    );
 }
 
 #[test]
@@ -243,7 +255,7 @@ fn clean_install_and_failed_update() {
             .status
             .success()
     );
-    assert!(text(command().arg("--info").output().unwrap()).contains("13 headwords"));
+    assert!(text(command().arg("--info").output().unwrap()).contains("14 headwords"));
     let bad_pack = tmp.path().join("truncated.gz");
     fs::write(&bad_pack, &fs::read(gzip).unwrap()[..20]).unwrap();
     assert!(
