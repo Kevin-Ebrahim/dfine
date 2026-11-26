@@ -30,7 +30,7 @@ Type to search and use **↑/↓** to preview a headword. **Enter** opens the fu
 
 Press **Alt+L** in word or meaning search, or click **English** or **Spanish** in the search bar. Your query stays in place and the results switch languages. The browser remembers the language you select. Shell lookups such as `dfine bank` default to English.
 
-Click **Listen** or press **p** to hear the recording from Wiktionary. When several accents are available, the first plays automatically. Press a number or click a row to hear another. For words with distinct readings, such as `dfine -i bass`, choose the meaning first. **Enter** plays or stops the selection. **i** shows the recording’s Wikimedia Commons credit and license page.
+Click **Listen** or press **p** to hear the recording from Wiktionary. The pronunciations open in a popup over the entry. When several accents are available, the first plays automatically. Press a number or click a row to hear another. For words with distinct readings, such as `dfine -i bass`, choose the meaning first. **Enter** plays or stops the selection. **i** shows the recording’s Wikimedia Commons credit and license page. Press **Esc** to go back one level, or click outside the popup to return to the entry.
 
 Opening a full entry prepares its recording links in the background. dfine uses cached links when available and checks Wiktionary for missing or outdated ones. Typing, previewing search results, and plain-text definitions stay local. Playing a recording downloads the audio once to `$XDG_CACHE_HOME/dfine/audio` (normally `~/.cache/dfine/audio`) for offline replay.
 

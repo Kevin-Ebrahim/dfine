@@ -268,6 +268,7 @@ struct Browser {
     readers: Vec<Reader>,
     recordings: recordings::Preloader,
     listen_button: Rect,
+    pronunciation_popup: Rect,
     meanings: meanings::Meanings,
     by_meaning: bool,
     passage: Option<passage::Passage>,
@@ -293,6 +294,7 @@ impl Browser {
             passage: None,
             study: None,
             listen_button: Rect::default(),
+            pronunciation_popup: Rect::default(),
         }
     }
 
@@ -619,7 +621,17 @@ impl Browser {
             return Ok(());
         }
         if let ReaderPanel::Sounds(picker) = &mut reader.panel {
-            picker.mouse(mouse, reader.page.entry(), &mut reader.playback);
+            if self
+                .pronunciation_popup
+                .contains(Position::new(mouse.column, mouse.row))
+            {
+                picker.mouse(mouse, reader.page.entry(), &mut reader.playback);
+            } else if !self.pronunciation_popup.is_empty()
+                && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            {
+                reader.panel = ReaderPanel::Article;
+                reader.playback = Playback::Idle;
+            }
             return Ok(());
         }
         if !matches!(
@@ -645,6 +657,7 @@ impl Browser {
 
     fn draw(&mut self, frame: &mut Frame) {
         self.listen_button = Rect::default();
+        self.pronunciation_popup = Rect::default();
         self.language_bar = languages::LanguageBar::default();
         let area = frame.area().inner(Margin::new(1, 0));
         if area.width < 12 || area.height < 4 {
@@ -663,16 +676,6 @@ impl Browser {
         if let Some(reader) = self.readers.last_mut() {
             if let Some(editor) = &mut reader.editor {
                 editor.draw(frame, content, footer);
-                return;
-            }
-            if let ReaderPanel::Sounds(picker) = &mut reader.panel {
-                picker.draw(
-                    frame,
-                    reader.page.entry(),
-                    &reader.playback,
-                    content,
-                    footer,
-                );
                 return;
             }
             if let ReaderPanel::Save(picker) = &mut reader.panel {
@@ -705,7 +708,12 @@ impl Browser {
                 return;
             }
             reader.page.draw(frame, content);
-            self.listen_button = reader.draw_footer(frame, footer);
+            if let ReaderPanel::Sounds(picker) = &mut reader.panel {
+                self.pronunciation_popup =
+                    picker.draw(frame, reader.page.entry(), &reader.playback, area);
+            } else {
+                self.listen_button = reader.draw_footer(frame, footer);
+            }
             return;
         }
 
@@ -892,16 +900,31 @@ fn draw_input(frame: &mut Frame, area: Rect, name: &str, field: &Input) {
 }
 
 fn draw_controls(frame: &mut Frame, area: Rect, actions: &[(&str, &str)]) {
+    let mut rows = area.rows();
+    let Some(mut row) = rows.next() else {
+        return;
+    };
     let mut line = Line::default();
     for &(key, label) in actions {
-        let gap = if line.spans.is_empty() { "" } else { "   " };
-        if line.width() + gap.len() + key.width() + 1 + label.width() <= usize::from(area.width) {
-            line.push_span(gap);
-            line.push_span(Span::styled(key, Style::new().bold()));
-            line.push_span(Span::styled(format!(" {label}"), Style::new().dim()));
+        let width = key.width() + 1 + label.width();
+        if width > usize::from(area.width) {
+            continue;
         }
+        if !line.spans.is_empty() {
+            if line.width() + 3 + width > usize::from(area.width) {
+                let Some(next) = rows.next() else {
+                    continue;
+                };
+                frame.render_widget(std::mem::take(&mut line), row);
+                row = next;
+            } else {
+                line.push_span("   ");
+            }
+        }
+        line.push_span(Span::styled(key, Style::new().bold()));
+        line.push_span(Span::styled(format!(" {label}"), Style::new().dim()));
     }
-    frame.render_widget(line, area);
+    frame.render_widget(line, row);
 }
 
 pub fn run(
