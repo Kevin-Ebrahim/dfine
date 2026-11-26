@@ -115,7 +115,7 @@ impl Passage {
             KeyCode::Char('p') if key.kind == KeyEventKind::Press => {
                 let term = &self.terms[i];
                 let spelling = term.word.as_ref().map_or(&term.text, |w| &w.word);
-                self.playback.toggle(dict.language, spelling, None);
+                self.playback.toggle(dict.language, spelling, None, None);
             }
             _ => {}
         }
@@ -161,11 +161,13 @@ impl Passage {
             frame.render_widget(Paragraph::new("No dictionary entry"), preview);
         }
         let audio = match self.playback {
-            Playback::Idle => "listen",
+            Playback::Idle | Playback::Notice(..) => "listen",
             Playback::Playing(_) => "stop",
             Playback::Failed(_) => "retry",
         };
-        if matches!(self.playback, Playback::Failed(_)) {
+        if let Playback::Notice(message, _) = &self.playback {
+            frame.render_widget(Line::from(message.as_str()), footer);
+        } else if matches!(self.playback, Playback::Failed(_)) {
             frame.render_widget(
                 Line::styled(
                     crate::speech::output_hint(self.language),

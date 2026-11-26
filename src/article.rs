@@ -1,7 +1,7 @@
 use std::fmt::{self, Display};
 
+use crate::wiktionary::wiki_title;
 use dfine::{Entry, Section, Sense, SensePosition};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 pub enum ArticleLine<'a> {
     Word(&'a str, Option<&'a str>),
@@ -105,16 +105,10 @@ pub fn lines(entry: &Entry, full: bool) -> Vec<ArticleLine<'_>> {
         }
     }
     if full {
-        const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
-            .remove(b'_')
-            .remove(b'-')
-            .remove(b'.')
-            .remove(b'~');
-        let page = entry.word.replace(' ', "_");
         out.push(ArticleLine::Blank);
         out.push(ArticleLine::Source(format!(
             "https://en.wiktionary.org/wiki/{}#{}",
-            utf8_percent_encode(&page, SEGMENT),
+            wiki_title(&entry.word),
             entry.language.name()
         )));
     } else if total > shown {

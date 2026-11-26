@@ -30,9 +30,9 @@ Type to search and use **↑/↓** to preview a headword. **Enter** opens the fu
 
 Press **Alt+L** in word or meaning search, or click **English** or **Spanish** in the search bar. Your query stays in place and the results switch languages. The browser remembers the language you select. Shell lookups such as `dfine bank` default to English.
 
-Click **Listen** or press **p** to hear a word offline. For a word with multiple readings, such as `dfine -i bass`, the reader shows the IPA beside the meanings. Click a reading or press its number to hear it. You can also choose with the arrows and play or stop with **Enter**. **Esc** returns to the entry.
+Click **Listen** or press **p** to hear the recording from Wiktionary. When several accents are available, the first plays automatically. Press a number or click a row to hear another. For words with distinct readings, such as `dfine -i bass`, choose the meaning first. **Enter** plays or stops the selection. **i** shows the recording’s Wikimedia Commons credit and license page.
 
-The bundled US English voice approximates supported IPA sounds. A single reading without usable IPA falls back to the spelling. In the comparison view, unsupported transcriptions are marked unavailable when selected. From the shell, `dfine --say bass` reads the spelling and `dfine --say --ipa '/bæs/' bass` speaks the specified reading. Both work without a pack.
+The first listen checks the word’s pronunciation section online and caches the audio you play under `$XDG_CACHE_HOME/dfine/audio` (normally `~/.cache/dfine/audio`). Cached recordings play offline. When a recording is unavailable, dfine uses the local voice. From the shell, `dfine --say bass` prefers a recording and `dfine --say --ipa '/bæs/' bass` plays a recording matched to that exact English transcription when available. The bundled US English voice handles supported transcriptions offline. Both work without a pack.
 
 **Tab** in search switches between word and meaning lookup. In **Meaning**, type a description and press **Enter**. Choose a result with **↑/↓** and press **Enter** to read the matching sense. The first meaning lookup builds an offline index under `$XDG_CACHE_HOME/dfine` (normally `~/.cache/dfine`). It searches individual definitions using word stems and a small set of common synonyms. Replacing the pack builds a fresh index on the next meaning lookup.
 
@@ -51,7 +51,7 @@ dfine --lang es --line 'Llegaron a caballo.'
 
 In the Spanish browser, paste a line into an empty search field or press **Ctrl+L** to type one. Use **↑/↓** to choose a word or phrase, **Enter** to open it and **Esc** to return to the same place in the line. To start there from the shell, use `dfine --lang es -i --line 'Llegaron a caballo.'`. To read from a pipe, use `dfine --lang es --line`.
 
-Press **p** to hear the selection in Latin American Spanish, or use `dfine --lang es --say 'a caballo'`. Spanish audio uses the offline `espeak-ng` executable on your PATH or beside `dfine`. For a portable voice, put its `espeak-ng-data` directory beside that executable too. [eSpeak NG](https://github.com/espeak-ng/espeak-ng)
+Press **p** in a Spanish entry or passage, or try `dfine --lang es --say gracias`. dfine prefers a recording labeled **Spain**, then other Spanish recordings. Its offline fallback also uses the Spain Spanish voice. For that fallback, place `espeak-ng` on your PATH or beside `dfine`. A portable copy needs its `espeak-ng-data` directory beside the executable. [eSpeak NG](https://github.com/espeak-ng/espeak-ng)
 
 Press **s**, choose a sense and press **Enter** to save it with the original line. Press **n** to add a note with the passage already filled in. Use *Source* for the book and page. **f** favourites the word. `dfine --my-words` shows both languages, and `dfine --lang es --my-words` or `dfine --lang es --quiz` selects Spanish. From inside the reader, the notebook and quiz use the active language.
 
@@ -117,6 +117,6 @@ target/release/dfine --lang es -d target/sample-es.sqlite3 --line 'Llegaron a ca
 
 The samples and dictionary packs contain material by English Wiktionary contributors, extracted by Wiktextract and distributed by Kaikki. The samples come from the October 1, 2026 dump. The pack keeps definitions, grammatical labels, a pronunciation when available, and up to one usage example per sense. Full entries link to the original page and its contributor history. The adapted dictionary data is available under CC BY-SA 4.0. [Wiktionary copyrights](https://en.wiktionary.org/wiki/Wiktionary:Copyrights) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) · [Wiktextract](https://github.com/tatuylonen/wiktextract)
 
-English pronunciation uses flite-rs and speech data from Carnegie Mellon University and the University of Edinburgh. Include the speech license and notices when distributing the binary. [Speech license and notices](licenses/flite-rs/)
+Pronunciation recordings are hosted on Wikimedia Commons. Each file’s page identifies its contributor and license. The offline English voice uses flite-rs and speech data from Carnegie Mellon University and the University of Edinburgh. Include the speech license and notices when distributing the binary. [Speech license and notices](licenses/flite-rs/)
 
 English readings for Spanish word forms use inflection data derived from Wiktionary by the `english` crate. [english](https://github.com/gold-silver-copper/english)

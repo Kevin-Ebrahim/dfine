@@ -62,11 +62,9 @@ fn text(out: Output) -> String {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn say_plays_the_whole_phrase_without_a_dictionary_or_sound_card() {
-    let tmp = tempdir().unwrap();
-    let device = tmp.path().join("asound.conf");
-    let capture = tmp.path().join("speech.pcm");
+fn offline_player(dir: &Path) -> (Command, PathBuf) {
+    let device = dir.join("asound.conf");
+    let capture = dir.join("speech.pcm");
     fs::write(
         &device,
         format!(
@@ -86,37 +84,105 @@ fn say_plays_the_whole_phrase_without_a_dictionary_or_sound_card() {
     )
     .unwrap();
 
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dfine"));
+    cmd.env("ALSA_CONFIG_PATH", device)
+        .env("DFINE_DICTIONARY", dir.join("missing"))
+        .env("XDG_CACHE_HOME", dir)
+        .env("ALL_PROXY", "http://127.0.0.1:1")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .arg("--say");
+    (cmd, capture)
+}
+
+#[cfg(target_os = "linux")]
+fn audible_length(capture: &Path) -> usize {
+    let pcm = fs::read(capture).unwrap();
+    let (samples, _) = pcm.as_chunks::<2>();
+    let audible = |bytes: &[u8; 2]| i16::from_le_bytes(*bytes).unsigned_abs() > 256;
+    let first = samples
+        .iter()
+        .position(audible)
+        .expect("expected audible speech");
+    samples.iter().rposition(audible).unwrap() - first
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn say_plays_the_whole_phrase_without_a_dictionary_or_sound_card() {
+    let tmp = tempdir().unwrap();
     let spoken_length = |words: &[&str]| {
-        let result = Command::new(env!("CARGO_BIN_EXE_dfine"))
-            .env("ALSA_CONFIG_PATH", &device)
-            .env("DFINE_DICTIONARY", tmp.path().join("missing"))
-            .arg("--say")
-            .args(words)
-            .output()
-            .unwrap();
-        assert!(text(result).is_empty());
-        let pcm = fs::read(&capture).unwrap();
-        let (samples, _) = pcm.as_chunks::<2>();
-        let audible = |bytes: &[u8; 2]| i16::from_le_bytes(*bytes).unsigned_abs() > 256;
-        let first = samples
-            .iter()
-            .position(audible)
-            .expect("expected audible speech");
-        samples.iter().rposition(audible).unwrap() - first
+        let (mut cmd, capture) = offline_player(tmp.path());
+        assert!(text(cmd.args(words).output().unwrap()).is_empty());
+        audible_length(&capture)
     };
     let single = spoken_length(&["go"]);
     assert!(spoken_length(&["go", "go", "go", "go"]) > single * 2);
     assert!(spoken_length(&["--ipa", "/beɪs/", "bass"]) > 0);
     assert!(spoken_length(&["--ipa", "/bæs/", "bass"]) > 0);
-    let unsupported = cli(
-        &tmp.path().join("missing"),
-        &["--say", "--ipa", "/?/", "bass"],
-    );
+    let unsupported = offline_player(tmp.path())
+        .0
+        .args(["--ipa", "/?/", "bass"])
+        .output()
+        .unwrap();
     assert_eq!(unsupported.status.code(), Some(2));
     assert!(
         String::from_utf8(unsupported.stderr)
             .unwrap()
             .contains("unsupported English transcription")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offline_playback_prefers_a_cached_spain_recording_then_another_speaker() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempdir().unwrap();
+    let cache = tmp.path().join("dfine/audio");
+    fs::create_dir_all(&cache).unwrap();
+    let file =
+        |key: &str, ext: &str| cache.join(format!("{:x}.{ext}", Sha256::digest(key.as_bytes())));
+    let mut recordings = Vec::new();
+    for (region, frames) in [("Mexico", 8000), ("Spain", 3200)] {
+        let name = format!("{region}.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = hound::WavWriter::create(file(&name, "audio"), spec).unwrap();
+        for i in 0..frames {
+            wav.write_sample(if i % 32 < 16 { 4000_i16 } else { -4000 })
+                .unwrap();
+        }
+        wav.finalize().unwrap();
+        recordings
+            .push(serde_json::json!({"file": name, "accent": region, "ipa": null, "sources": []}));
+    }
+    let page = serde_json::json!({"groups": [{"transcriptions": [], "recordings": recordings}]});
+    fs::write(file("es/gracias", "json"), page.to_string()).unwrap();
+    let play = || {
+        let (mut cmd, capture) = offline_player(tmp.path());
+        let out = cmd
+            .env("PATH", "")
+            .args(["--lang", "es", "gracias"])
+            .output()
+            .unwrap();
+        let notice = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(text(out).is_empty());
+        (audible_length(&capture), notice)
+    };
+    let (length, notice) = play();
+    assert!(
+        length.abs_diff(3200) < 80 && notice.is_empty(),
+        "Spain: {length} frames, {notice:?}"
+    );
+    fs::write(file("Spain.wav", "audio"), b"invalid audio").unwrap();
+    let (length, notice) = play();
+    assert!(
+        length.abs_diff(8000) < 80 && notice.contains("Mexico"),
+        "Mexico: {length} frames, {notice:?}"
     );
 }
 

@@ -12,6 +12,7 @@ pub(crate) mod study;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -33,11 +34,14 @@ use pronunciations::Pronunciations;
 
 use crate::bookmarks::Bookmarks;
 use crate::speech::Playback;
+use crate::speech::recordings;
+use crate::wiktionary::Recordings;
 
 const PAGE_SIZE: u16 = 64;
 
 enum ReaderPanel {
     Article,
+    FindingSounds(Receiver<Recordings>),
     Sounds(Pronunciations),
     Save(Box<cards::SavePicker>),
 }
@@ -55,20 +59,38 @@ struct Reader {
 
 impl Reader {
     fn listen(&mut self) {
-        let entry = self.page.entry();
-        if entry.language == dfine::Language::Spanish {
-            self.playback.toggle(entry.language, &entry.word, None);
+        if matches!(self.playback, Playback::Playing(_))
+            || matches!(self.panel, ReaderPanel::FindingSounds(_))
+        {
+            self.playback = Playback::Idle;
+            self.panel = ReaderPanel::Article;
             return;
         }
-        let picker = Pronunciations::new(self.page.entry(), self.page.visible_sense());
-        if picker.needs_choice() {
-            self.panel = ReaderPanel::Sounds(picker);
-        } else {
-            picker.play_single(self.page.entry(), &mut self.playback);
-        }
+        let entry = self.page.entry();
+        let (lang, word) = (entry.language, entry.word.clone());
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(recordings::discover(lang, &word));
+        });
+        self.panel = ReaderPanel::FindingSounds(receive);
     }
 
     fn refresh(&mut self) -> Option<Duration> {
+        if let ReaderPanel::FindingSounds(reply) = &self.panel {
+            let audio = match reply.try_recv() {
+                Ok(audio) => audio,
+                Err(TryRecvError::Empty) => return Some(Duration::from_millis(60)),
+                Err(TryRecvError::Disconnected) => Recordings::default(),
+            };
+            let entry = self.page.entry();
+            let picker = Pronunciations::new(entry, self.page.visible_sense(), &audio);
+            picker.play_default(entry, &mut self.playback);
+            self.panel = if picker.needs_choice() {
+                ReaderPanel::Sounds(picker)
+            } else {
+                ReaderPanel::Article
+            };
+        }
         let playback = self.playback.refresh();
         let notice = self
             .notice
@@ -113,6 +135,11 @@ impl Reader {
 
     fn panel_key(&mut self, key: KeyEvent, passage: Option<&str>) {
         if key.code == KeyCode::Esc {
+            if let ReaderPanel::Sounds(picker) = &mut self.panel
+                && picker.close_source()
+            {
+                return;
+            }
             self.panel = ReaderPanel::Article;
             self.playback = Playback::Idle;
             return;
@@ -145,7 +172,10 @@ impl Reader {
                     }
                 }
             }
-            ReaderPanel::Article => {}
+            ReaderPanel::FindingSounds(_) if key.code == KeyCode::Char('p') => {
+                self.panel = ReaderPanel::Article
+            }
+            ReaderPanel::FindingSounds(_) | ReaderPanel::Article => {}
         }
     }
 
@@ -157,7 +187,8 @@ impl Reader {
         ])
         .areas(footer);
         let label = match self.playback {
-            Playback::Idle => "p Listen",
+            _ if matches!(self.panel, ReaderPanel::FindingSounds(_)) => "p Stop",
+            Playback::Idle | Playback::Notice(..) => "p Listen",
             Playback::Playing(_) => "p Stop",
             Playback::Failed(_) => "p Retry",
         };
@@ -167,6 +198,14 @@ impl Reader {
                 .style(Style::new().black().on_cyan().bold()),
             button,
         );
+        if matches!(self.panel, ReaderPanel::FindingSounds(_)) {
+            frame.render_widget(Line::from("Finding recordings…"), controls);
+            return button;
+        }
+        if let Playback::Notice(message, _) = &self.playback {
+            frame.render_widget(Line::from(message.as_str()), controls);
+            return button;
+        }
         if matches!(self.playback, Playback::Failed(_)) {
             if let Some(message) = [
                 crate::speech::output_hint(self.page.entry().language),
@@ -431,6 +470,9 @@ impl Browser {
         if let Some(start) = start {
             let word = self.readers.last_mut().map(|r| {
                 r.playback = Playback::Idle;
+                if matches!(r.panel, ReaderPanel::FindingSounds(_)) {
+                    r.panel = ReaderPanel::Article;
+                }
                 r.page.entry().word.as_str()
             });
             self.study = Some(study::Study::open(start, Some(self.dict.language), word));
@@ -579,7 +621,10 @@ impl Browser {
             picker.mouse(mouse, reader.page.entry(), &mut reader.playback);
             return Ok(());
         }
-        if !matches!(reader.panel, ReaderPanel::Article) {
+        if !matches!(
+            reader.panel,
+            ReaderPanel::Article | ReaderPanel::FindingSounds(_)
+        ) {
             return Ok(());
         }
         match mouse.kind {

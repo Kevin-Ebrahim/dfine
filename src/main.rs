@@ -3,6 +3,7 @@ mod bookmarks;
 mod browser;
 mod speech;
 mod storage;
+mod wiktionary;
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
@@ -37,6 +38,9 @@ struct Args {
     /// Speak this English IPA transcription instead of reading the spelling.
     #[arg(long, requires = "say", value_name = "IPA")]
     ipa: Option<String>,
+    /// Recordings already selected by the interactive reader.
+    #[arg(long, hide = true, requires = "say")]
+    audio_selection: bool,
     /// Explore a line as dictionary words and phrases.
     #[arg(long, conflicts_with_all = ["all", "say", "reverse", "quiz", "saved", "my_words", "info", "install"])]
     line: bool,
@@ -116,7 +120,40 @@ fn run(args: Args) -> Result<ExitCode> {
         ensure!(!term.trim().is_empty(), "enter a word or phrase");
     }
     if args.say {
-        speech::say(lang, term.trim(), args.ipa.as_deref())?;
+        ensure!(
+            args.ipa.is_none() || lang.is_english(),
+            "--ipa is available for English pronunciation"
+        );
+        let word = term.trim();
+        let mut spelling = word.to_owned();
+        let selection: Option<Vec<_>> = if args.audio_selection {
+            serde_json::from_reader(io::stdin().lock())?
+        } else {
+            None
+        };
+        let clips = if let Some(clips) = selection {
+            clips
+        } else {
+            if !args.audio_selection
+                && let Ok(path) = storage::locate(args.dictionary, lang)
+                && let Ok(dict) = Dictionary::open_for(&path, lang)
+                && let Ok(Some(hit)) = dict.exact(word)
+            {
+                spelling = hit.word;
+            }
+            let recordings = speech::recordings::discover(lang, &spelling);
+            match &args.ipa {
+                Some(ipa) => recordings.for_english_ipa(ipa),
+                None => recordings.for_word(lang),
+            }
+        };
+        if let Some(notice) = speech::say(lang, &spelling, args.ipa.as_deref(), &clips)? {
+            if args.audio_selection {
+                println!("{}", notice.chars().take(160).collect::<String>());
+            } else if args.ipa.is_none() || !clips.is_empty() {
+                eprintln!("{notice}");
+            }
+        }
         return Ok(ExitCode::SUCCESS);
     }
     if interactive {
