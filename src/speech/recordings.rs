@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
@@ -45,7 +46,7 @@ fn store(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn client() -> ureq::Agent {
+static CLIENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
         .user_agent(concat!(
             "dfine/",
@@ -56,14 +57,19 @@ fn client() -> ureq::Agent {
         .timeout_global(Some(NETWORK_WAIT))
         .build()
         .into()
-}
+});
 
-pub fn discover(language: Language, word: &str) -> Recordings {
+pub fn discover(
+    language: Language,
+    word: &str,
+    on_stale: impl FnOnce(Arc<Recordings>),
+) -> Option<Arc<Recordings>> {
     let path = cache_file(&format!("{}/{}", language.code(), word), "json");
     let cached = path
         .as_deref()
         .and_then(read)
-        .and_then(|bytes| serde_json::from_slice::<Recordings>(&bytes).ok());
+        .and_then(|bytes| serde_json::from_slice::<Recordings>(&bytes).ok())
+        .map(Arc::new);
     if let (Some(path), Some(data)) = (&path, &cached) {
         let age = fs::metadata(path)
             .and_then(|m| m.modified())
@@ -71,14 +77,17 @@ pub fn discover(language: Language, word: &str) -> Recordings {
             .and_then(|t| t.elapsed().ok());
         let days = if data.has_recordings() { 30 } else { 1 };
         if age.is_some_and(|age| age < Duration::from_secs(days * 86400)) {
-            return cached.unwrap();
+            return Some(Arc::clone(data));
+        }
+        if data.has_recordings() {
+            on_stale(Arc::clone(data));
         }
     }
     let url = format!(
         "https://en.wiktionary.org/w/rest.php/v1/page/{}/html",
         wiktionary::wiki_title(word)
     );
-    let data = match client().get(&url).call() {
+    let data = match CLIENT.get(&url).call() {
         Ok(mut r) if r.status().is_success() => r
             .body_mut()
             .with_config()
@@ -90,14 +99,14 @@ pub fn discover(language: Language, word: &str) -> Recordings {
         _ => None,
     };
     let Some(data) = data else {
-        return cached.unwrap_or_default();
+        return cached;
     };
     if let Some(path) = path
         && let Ok(bytes) = serde_json::to_vec(&data)
     {
         let _ = store(&path, &bytes);
     }
-    data
+    Some(Arc::new(data))
 }
 
 fn decode(bytes: &[u8]) -> Option<SamplesBuffer> {
@@ -118,7 +127,6 @@ pub fn audio(recordings: &[Recording]) -> Option<(usize, SamplesBuffer)> {
         return None;
     }
     let deadline = Instant::now() + NETWORK_WAIT;
-    let agent = client();
     for (index, clip) in recordings.iter().enumerate() {
         let path = cache_file(&clip.file, "audio");
         if let Some(audio) = path.as_deref().and_then(read).and_then(|b| decode(&b)) {
@@ -132,8 +140,9 @@ pub fn audio(recordings: &[Recording]) -> Option<(usize, SamplesBuffer)> {
                 continue;
             }
             let fetch = || -> Result<Vec<u8>> {
-                let mut response = agent
+                let mut response = CLIENT
                     .get(url)
+                    .header("Accept-Encoding", "identity")
                     .config()
                     .timeout_global(Some(wait))
                     .build()

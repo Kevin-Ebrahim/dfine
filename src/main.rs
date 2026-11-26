@@ -141,7 +141,8 @@ fn run(args: Args) -> Result<ExitCode> {
             {
                 spelling = hit.word;
             }
-            let recordings = speech::recordings::discover(lang, &spelling);
+            let recordings =
+                speech::recordings::discover(lang, &spelling, |_| {}).unwrap_or_default();
             match &args.ipa {
                 Some(ipa) => recordings.for_english_ipa(ipa),
                 None => recordings.for_word(lang),

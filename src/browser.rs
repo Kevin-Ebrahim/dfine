@@ -8,11 +8,12 @@ mod page;
 mod passage;
 mod pronunciations;
 mod quiz;
+mod recordings;
 pub(crate) mod study;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -34,14 +35,12 @@ use pronunciations::Pronunciations;
 
 use crate::bookmarks::Bookmarks;
 use crate::speech::Playback;
-use crate::speech::recordings;
-use crate::wiktionary::Recordings;
 
 const PAGE_SIZE: u16 = 64;
 
 enum ReaderPanel {
     Article,
-    FindingSounds(Receiver<Recordings>),
+    FindingSounds,
     Sounds(Pronunciations),
     Save(Box<cards::SavePicker>),
 }
@@ -51,6 +50,7 @@ struct Reader {
     links: Vec<Headword>,
     link_index: usize,
     playback: Playback,
+    recordings: Arc<recordings::Lookup>,
     panel: ReaderPanel,
     editor: Option<note::NoteEditor>,
     favourite: bool,
@@ -60,27 +60,20 @@ struct Reader {
 impl Reader {
     fn listen(&mut self) {
         if matches!(self.playback, Playback::Playing(_))
-            || matches!(self.panel, ReaderPanel::FindingSounds(_))
+            || matches!(self.panel, ReaderPanel::FindingSounds)
         {
             self.playback = Playback::Idle;
             self.panel = ReaderPanel::Article;
             return;
         }
-        let entry = self.page.entry();
-        let (lang, word) = (entry.language, entry.word.clone());
-        let (send, receive) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = send.send(recordings::discover(lang, &word));
-        });
-        self.panel = ReaderPanel::FindingSounds(receive);
+        self.recordings.listen();
+        self.panel = ReaderPanel::FindingSounds;
     }
 
     fn refresh(&mut self) -> Option<Duration> {
-        if let ReaderPanel::FindingSounds(reply) = &self.panel {
-            let audio = match reply.try_recv() {
-                Ok(audio) => audio,
-                Err(TryRecvError::Empty) => return Some(Duration::from_millis(60)),
-                Err(TryRecvError::Disconnected) => Recordings::default(),
+        if matches!(self.panel, ReaderPanel::FindingSounds) {
+            let Some(audio) = self.recordings.ready() else {
+                return Some(Duration::from_millis(25));
             };
             let entry = self.page.entry();
             let picker = Pronunciations::new(entry, self.page.visible_sense(), &audio);
@@ -172,10 +165,10 @@ impl Reader {
                     }
                 }
             }
-            ReaderPanel::FindingSounds(_) if key.code == KeyCode::Char('p') => {
+            ReaderPanel::FindingSounds if key.code == KeyCode::Char('p') => {
                 self.panel = ReaderPanel::Article
             }
-            ReaderPanel::FindingSounds(_) | ReaderPanel::Article => {}
+            ReaderPanel::FindingSounds | ReaderPanel::Article => {}
         }
     }
 
@@ -187,7 +180,7 @@ impl Reader {
         ])
         .areas(footer);
         let label = match self.playback {
-            _ if matches!(self.panel, ReaderPanel::FindingSounds(_)) => "p Stop",
+            _ if matches!(self.panel, ReaderPanel::FindingSounds) => "p Stop",
             Playback::Idle | Playback::Notice(..) => "p Listen",
             Playback::Playing(_) => "p Stop",
             Playback::Failed(_) => "p Retry",
@@ -198,7 +191,7 @@ impl Reader {
                 .style(Style::new().black().on_cyan().bold()),
             button,
         );
-        if matches!(self.panel, ReaderPanel::FindingSounds(_)) {
+        if matches!(self.panel, ReaderPanel::FindingSounds) {
             frame.render_widget(Line::from("Finding recordings…"), controls);
             return button;
         }
@@ -273,6 +266,7 @@ struct Browser {
     suggestions: bool,
     preview: Option<page::Page>,
     readers: Vec<Reader>,
+    recordings: recordings::Preloader,
     listen_button: Rect,
     meanings: meanings::Meanings,
     by_meaning: bool,
@@ -293,6 +287,7 @@ impl Browser {
             suggestions: false,
             preview: None,
             readers: Vec::new(),
+            recordings: recordings::Preloader::default(),
             meanings: meanings::Meanings::new(path),
             by_meaning: false,
             passage: None,
@@ -381,6 +376,9 @@ impl Browser {
             page.focus(focus);
         }
         self.readers.push(Reader {
+            recordings: self
+                .recordings
+                .prepare(page.entry().language, &page.entry().word),
             page,
             links,
             link_index: 0,
@@ -470,7 +468,7 @@ impl Browser {
         if let Some(start) = start {
             let word = self.readers.last_mut().map(|r| {
                 r.playback = Playback::Idle;
-                if matches!(r.panel, ReaderPanel::FindingSounds(_)) {
+                if matches!(r.panel, ReaderPanel::FindingSounds) {
                     r.panel = ReaderPanel::Article;
                 }
                 r.page.entry().word.as_str()
@@ -509,6 +507,9 @@ impl Browser {
             match key.code {
                 KeyCode::Esc => {
                     self.readers.pop();
+                    if let Some(reader) = self.readers.last() {
+                        self.recordings.schedule(&reader.recordings);
+                    }
                 }
                 KeyCode::Char('/') => {
                     self.readers.clear();
@@ -623,7 +624,7 @@ impl Browser {
         }
         if !matches!(
             reader.panel,
-            ReaderPanel::Article | ReaderPanel::FindingSounds(_)
+            ReaderPanel::Article | ReaderPanel::FindingSounds
         ) {
             return Ok(());
         }

@@ -419,12 +419,15 @@ mod tests {
                 "\n",
             ),
         )?;
-        let browser = |language: Language| -> Result<Browser> {
+        let browser = |language: Language| -> Result<_> {
             let path = dir.path().join(language.pack());
             dfine::import::build(&source, &path, "sample", language)?;
-            Ok(Browser::new(Dictionary::open_for(&path, language)?, &path))
+            let mut browser = Browser::new(Dictionary::open_for(&path, language)?, &path);
+            let (preloader, requests) = crate::browser::recordings::Preloader::observed();
+            browser.recordings = preloader;
+            Ok((browser, requests))
         };
-        let mut english = browser(Language::English)?;
+        let (mut english, english_requests) = browser(Language::English)?;
         english.start(None, false, false)?;
         for letter in "pie".chars() {
             english.key(KeyCode::Char(letter).into())?;
@@ -434,12 +437,17 @@ mod tests {
             english.preview.as_ref().unwrap().entry().sections[0].senses[0].gloss,
             "pastry"
         );
-        let mut spanish = browser(Language::Spanish)?;
+        assert!(english_requests.try_recv().is_err());
+        let (mut spanish, spanish_requests) = browser(Language::Spanish)?;
         spanish.switch_from(&english)?;
         assert_eq!(spanish.input.text, "pie");
         assert_eq!(spanish.input.cursor(), 2);
+        assert!(spanish_requests.try_recv().is_err());
         spanish.key(KeyCode::Enter.into())?;
-        let entry = spanish.readers.last().unwrap().page.entry();
+        let reader = spanish.readers.last().unwrap();
+        let request = spanish_requests.try_recv()?.upgrade().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&request, &reader.recordings));
+        let entry = reader.page.entry();
         assert_eq!(entry.language, Language::Spanish);
         assert_eq!(entry.sections[0].senses[0].gloss, "foot");
         Ok(())

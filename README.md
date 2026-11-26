@@ -32,7 +32,9 @@ Press **Alt+L** in word or meaning search, or click **English** or **Spanish** i
 
 Click **Listen** or press **p** to hear the recording from Wiktionary. When several accents are available, the first plays automatically. Press a number or click a row to hear another. For words with distinct readings, such as `dfine -i bass`, choose the meaning first. **Enter** plays or stops the selection. **i** shows the recording’s Wikimedia Commons credit and license page.
 
-The first listen checks the word’s pronunciation section online and caches the audio you play under `$XDG_CACHE_HOME/dfine/audio` (normally `~/.cache/dfine/audio`). Cached recordings play offline. When a recording is unavailable, dfine uses the local voice. From the shell, `dfine --say bass` prefers a recording and `dfine --say --ipa '/bæs/' bass` plays a recording matched to that exact English transcription when available. The bundled US English voice handles supported transcriptions offline. Both work without a pack.
+Opening a full entry prepares its recording links in the background. dfine uses cached links when available and checks Wiktionary for missing or outdated ones. Typing, previewing search results, and plain-text definitions stay local. Playing a recording downloads the audio once to `$XDG_CACHE_HOME/dfine/audio` (normally `~/.cache/dfine/audio`) for offline replay.
+
+When a recording is unavailable, dfine uses the local voice. From the shell, `dfine --say bass` prefers a recording and `dfine --say --ipa '/bæs/' bass` plays a recording matched to that exact English transcription when available. The bundled US English voice handles supported transcriptions offline. Both work without a pack.
 
 **Tab** in search switches between word and meaning lookup. In **Meaning**, type a description and press **Enter**. Choose a result with **↑/↓** and press **Enter** to read the matching sense. The first meaning lookup builds an offline index under `$XDG_CACHE_HOME/dfine` (normally `~/.cache/dfine`). It searches individual definitions using word stems and a small set of common synonyms. Replacing the pack builds a fresh index on the next meaning lookup.
 
