@@ -182,13 +182,23 @@ impl Meanings {
             draw_controls(
                 frame,
                 footer,
-                &[("Enter", "read"), ("↑↓", "select"), ("Tab", "word")],
+                &[
+                    ("Enter", "read"),
+                    ("↑↓", "select"),
+                    ("Tab", "word"),
+                    ("Ctrl+N", "My words"),
+                ],
             );
         } else {
             draw_controls(
                 frame,
                 footer,
-                &[("Enter", "search"), ("Tab", "word"), ("Esc", "back")],
+                &[
+                    ("Enter", "search"),
+                    ("Tab", "word"),
+                    ("Esc", "back"),
+                    ("Ctrl+N", "My words"),
+                ],
             );
         }
     }

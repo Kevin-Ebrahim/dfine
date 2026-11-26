@@ -64,18 +64,7 @@ impl CardList {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, show_word: bool) {
-        let (list, detail, edge) = if area.width >= 64 {
-            let [list, detail] =
-                Layout::horizontal([Constraint::Percentage(38), Constraint::Min(1)]).areas(area);
-            (list, detail, Borders::LEFT)
-        } else {
-            let [list, detail] = Layout::vertical([
-                Constraint::Length((area.height / 3).clamp(2, 6)),
-                Constraint::Min(1),
-            ])
-            .areas(area);
-            (list, detail, Borders::TOP)
-        };
+        let (list, detail) = split_detail(frame, area);
         let rows = self.cards.iter().map(|c| {
             Line::from(vec![
                 Span::styled(
@@ -97,15 +86,31 @@ impl CardList {
             &mut self.selection,
         );
         if let Some(page) = &mut self.detail {
-            let block = Block::default()
-                .borders(edge)
-                .border_style(Style::new().dim())
-                .padding(Padding::horizontal(1));
-            let inner = block.inner(detail);
-            frame.render_widget(block, detail);
-            page.draw(frame, inner);
+            page.draw(frame, detail);
         }
     }
+}
+
+pub(super) fn split_detail(frame: &mut Frame, area: Rect) -> (Rect, Rect) {
+    let (list, detail, edge) = if area.width >= 64 {
+        let [list, detail] =
+            Layout::horizontal([Constraint::Percentage(38), Constraint::Min(1)]).areas(area);
+        (list, detail, Borders::LEFT)
+    } else {
+        let [list, detail] = Layout::vertical([
+            Constraint::Length((area.height / 3).clamp(2, 6)),
+            Constraint::Min(1),
+        ])
+        .areas(area);
+        (list, detail, Borders::TOP)
+    };
+    let block = Block::default()
+        .borders(edge)
+        .border_style(Style::new().dim())
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(detail);
+    frame.render_widget(block, detail);
+    (list, inner)
 }
 
 pub(super) struct SavePicker {

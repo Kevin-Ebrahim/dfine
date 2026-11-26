@@ -411,6 +411,7 @@ dependencies = [
  "anyhow",
  "clap",
  "crossterm",
+ "fastrand",
  "flate2",
  "flite-rs",
  "percent-encoding",

@@ -9,8 +9,9 @@ dfine on the fence         # phrases work with or without quotes
 dfine --reverse smell after rain   # find words by their definitions
 dfine -i went              # open an entry in the reader
 dfine --say serendipity    # hear a word without opening the reader
+dfine --my-words           # open your personal word notebook
 dfine --saved              # browse saved senses
-dfine --quiz               # guess the words from their definitions
+dfine --quiz               # practice saved meanings and your own sentences
 dfine                      # interactive browser
 ```
 
@@ -35,13 +36,21 @@ The bundled US English voice approximates supported IPA sounds. A single reading
 
 Exact spelling takes priority, so `Polish` and `polish` open different entries. A compact entry shows up to two senses for each of the first three parts of speech. Pronunciations appear beside the meanings they apply to. Suggestions prefer standard spellings and can recover some two-letter mistakes in longer words. With `-i`, an unknown word opens the search results so you can edit it or choose a suggestion.
 
+## My words
+
+Press **f** in an entry to favourite it. Press **m** in the reader, **Ctrl+N** in search, or run `dfine --my-words` (also `dfine --profile`) to open your notebook. Choose a word with **↑/↓** and **Enter**. The **f** key in the notebook list shows only favourites, and pressing it again shows all words.
+
+Press **n** in an entry for a word note. To attach a note to a particular meaning, press **s**, choose the sense, then press **n**. Use **Tab** or **Shift+Tab** to move between *Note*, *Source*, *Passage*, and *My sentence*. Fill in any of them and press **Ctrl+S** to save. **Enter** inserts a line break and **Esc** cancels.
+
+Each word can hold several dated notes. In the notebook, select a note to read it, press **e** to edit it, or **Delete** to remove it. Favourite entries, notes, and saved senses live together in the local notebook and remain readable without the pack. Piping `dfine --my-words` prints your word list, notes, and saved senses.
+
 ## Save a sense and quiz yourself
 
 Press **s** in an entry, choose the definition with **↑/↓**, and press **Enter** to save it. The preview includes its example when one is available. Bookmarks keep a copy of the word, part of speech, IPA, labels, definition and example in `$XDG_DATA_HOME/dfine/saved.sqlite3` (normally `~/.local/share/dfine/saved.sqlite3`). They remain readable after replacing or removing the dictionary pack.
 
 Press **b** in the reader, press **Ctrl+B** in search, or run `dfine --saved` to browse bookmarks. **Delete** removes the selected sense. Piping `dfine --saved` prints the saved entries as plain text.
 
-Press **Enter** in saved senses or run `dfine --quiz` to start a shuffled round. Type the headword and press **Enter** to check it, or **Tab** to reveal it. Answers ignore case and extra spaces. The answer screen shows the saved example, and the round ends with your score.
+Press **r** in the notebook list, **Enter** in saved senses, or run `dfine --quiz` to start a shuffled round. The quiz includes your own sentences when they contain the headword or the complete saved phrase. It blanks out each occurrence and restores the sentence when you check your answer. Type the headword and press **Enter** to check it, or **Tab** to reveal it. Answers ignore case and extra spaces. The answer screen shows the saved example, and the round ends with your score.
 
 ## Install a dictionary pack
 

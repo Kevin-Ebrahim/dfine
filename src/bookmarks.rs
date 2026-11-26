@@ -1,3 +1,6 @@
+mod notebook;
+pub use notebook::{Note, NoteFields, PersonalWord};
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -8,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Card {
     pub word: String,
     pub part: String,
@@ -61,33 +64,69 @@ impl Bookmarks {
         })
     }
 
-    pub fn save(&self, card: &Card) -> Result<bool> {
-        fs::create_dir_all(self.path.parent().context("missing bookmark directory")?)?;
-        let mut db = Connection::open(&self.path)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS bookmarks (card TEXT NOT NULL UNIQUE)")?;
-        let added = tx.execute(
-            "INSERT INTO bookmarks(card) VALUES (?1) ON CONFLICT(card) DO NOTHING",
-            [serde_json::to_string(card)?],
-        )?;
-        tx.commit()?;
-        Ok(added == 1)
+    fn reader(&self) -> Result<Option<Connection>> {
+        if !self.path.try_exists()? {
+            return Ok(None);
+        }
+        Ok(Some(Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?))
     }
 
-    pub fn list(&self, shuffled: bool) -> Result<Vec<Card>> {
-        if !self.path.try_exists()? {
-            return Ok(vec![]);
+    fn write<T>(&self, update: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        fs::create_dir_all(self.path.parent().context("missing notebook directory")?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(&self.path)?;
+            let permissions = file.metadata()?.permissions();
+            if permissions.mode() & 0o077 != 0 {
+                file.set_permissions(fs::Permissions::from_mode(permissions.mode() & !0o077))?;
+            }
         }
-        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut db = Connection::open(&self.path)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS bookmarks (card TEXT NOT NULL UNIQUE);
+             CREATE TABLE IF NOT EXISTS favourites (word TEXT PRIMARY KEY, sections TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, word TEXT NOT NULL, sense TEXT,
+                body TEXT NOT NULL, source TEXT NOT NULL, passage TEXT NOT NULL, sentence TEXT NOT NULL,
+                created TEXT NOT NULL DEFAULT (date('now', 'localtime')), revision INTEGER NOT NULL DEFAULT 0
+             );"
+        )?;
+        let result = update(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn save(&self, card: &Card) -> Result<bool> {
+        self.write(|db| {
+            Ok(db.execute(
+                "INSERT INTO bookmarks(card) VALUES (?1) ON CONFLICT(card) DO NOTHING",
+                [serde_json::to_string(card)?],
+            )? == 1)
+        })
+    }
+
+    pub fn list(&self) -> Result<Vec<Card>> {
+        match self.reader()? {
+            Some(db) => Self::read_cards(&db),
+            None => Ok(vec![]),
+        }
+    }
+
+    fn read_cards(db: &Connection) -> Result<Vec<Card>> {
         if !db.table_exists(None, "bookmarks")? {
             return Ok(vec![]);
         }
-        let sql = if shuffled {
-            "SELECT card FROM bookmarks ORDER BY random()"
-        } else {
-            "SELECT card FROM bookmarks ORDER BY rowid DESC"
-        };
-        let mut stmt = db.prepare(sql)?;
+        let mut stmt = db.prepare("SELECT card FROM bookmarks ORDER BY rowid DESC")?;
         let mut rows = stmt.query([])?;
         let mut cards = Vec::new();
         while let Some(row) = rows.next()? {
@@ -97,14 +136,13 @@ impl Bookmarks {
     }
 
     pub fn remove(&self, card: &Card) -> Result<()> {
-        if self.path.try_exists()? {
-            let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        self.write(|db| {
             db.execute(
                 "DELETE FROM bookmarks WHERE card = ?1",
                 [serde_json::to_string(card)?],
             )?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -118,7 +156,7 @@ mod tests {
         let store = Bookmarks {
             path: dir.path().join("saved.sqlite3"),
         };
-        assert!(store.list(false).unwrap().is_empty());
+        assert!(store.list().unwrap().is_empty());
         assert!(!store.path.exists());
         let mut card = Card {
             word: "bass".into(),
@@ -132,10 +170,10 @@ mod tests {
         assert!(!store.save(&card).unwrap());
         card.example = Some("Second example.".into());
         assert!(store.save(&card).unwrap());
-        assert_eq!(store.list(true).unwrap().len(), 2);
+        assert_eq!(store.list().unwrap().len(), 2);
         store.remove(&card).unwrap();
         assert_eq!(
-            store.list(false).unwrap()[0].example.as_deref(),
+            store.list().unwrap()[0].example.as_deref(),
             Some("First example.")
         );
     }

@@ -374,6 +374,8 @@ fn saved_senses_can_be_read_without_installing_a_dictionary() {
             .unwrap()
     };
     assert!(text(command("--saved")).is_empty());
+    assert!(text(command("--my-words")).is_empty());
+    assert!(text(command("--profile")).is_empty());
     assert!(!data.exists());
     let quiz = command("--quiz");
     assert_eq!(quiz.status.code(), Some(2));

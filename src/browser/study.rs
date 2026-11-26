@@ -6,27 +6,54 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 
-use super::{cards::CardList, draw_controls, quiz::Quiz, terminal_session};
+use super::{
+    cards::CardList,
+    draw_controls,
+    note::{NoteEditor, Outcome},
+    notebook::Notebook,
+    quiz::Quiz,
+    terminal_session,
+};
 use crate::bookmarks::Bookmarks;
 
+enum Library {
+    Saved(CardList),
+    Words(Notebook),
+}
+
+pub enum Start {
+    Saved,
+    Quiz,
+    Words,
+}
+
 pub(super) struct Study {
-    library: CardList,
+    library: Library,
     quiz: Option<Quiz>,
+    editor: Option<NoteEditor>,
     status: Option<String>,
 }
 
 impl Study {
-    pub fn open(start_quiz: bool) -> Self {
-        let (cards, status) = match Bookmarks::locate().and_then(|s| s.list(false)) {
-            Ok(cards) => (cards, None),
-            Err(e) => (vec![], Some(format!("{e:#}"))),
+    pub fn open(start: Start, word: Option<&str>) -> Self {
+        let library = match start {
+            Start::Words => Notebook::open(word, false).map(Library::Words),
+            _ => Self::saved(),
+        };
+        let (library, status) = match library {
+            Ok(lib) => (lib, None),
+            Err(e) => (
+                Library::Saved(CardList::new(vec![], 0)),
+                Some(format!("{e:#}")),
+            ),
         };
         let mut study = Self {
-            library: CardList::new(cards, 0),
+            library,
             quiz: None,
+            editor: None,
             status,
         };
-        if start_quiz
+        if matches!(start, Start::Quiz)
             && study.status.is_none()
             && let Err(e) = study.start_quiz()
         {
@@ -35,10 +62,21 @@ impl Study {
         study
     }
 
+    fn saved() -> Result<Library> {
+        Ok(Library::Saved(CardList::new(
+            Bookmarks::locate()?.list()?,
+            0,
+        )))
+    }
+
     fn start_quiz(&mut self) -> Result<()> {
-        let cards = Bookmarks::locate()?.list(true)?;
-        if !cards.is_empty() {
-            self.quiz = Some(Quiz::new(cards));
+        let quiz = Quiz::from_words(Bookmarks::locate()?.words()?);
+        if quiz.complete() {
+            self.status = Some(
+                "Save a sense or write a sentence containing the word to quiz yourself.".into(),
+            );
+        } else {
+            self.quiz = Some(quiz);
         }
         Ok(())
     }
@@ -51,41 +89,81 @@ impl Study {
             return false;
         }
         self.status = None;
-        if let Some(quiz) = &mut self.quiz {
+        match self.handle(key) {
+            Ok(keep) => keep,
+            Err(e) => {
+                self.status = Some(format!("{e:#}"));
+                true
+            }
+        }
+    }
+
+    fn handle(&mut self, key: KeyEvent) -> Result<bool> {
+        if let Some(editor) = &mut self.editor {
+            match editor.key(key) {
+                Outcome::Editing => {}
+                Outcome::Cancelled => {
+                    self.editor = None;
+                    if let Library::Words(book) = &mut self.library {
+                        book.reload(None)?;
+                    }
+                }
+                Outcome::Saved(id) => {
+                    self.editor = None;
+                    if let Library::Words(book) = &mut self.library {
+                        book.reload(Some(id))?;
+                    }
+                    self.status = Some("Note saved".into());
+                }
+            }
+        } else if let Some(quiz) = &mut self.quiz {
             match key.code {
                 KeyCode::Esc => self.quiz = None,
                 KeyCode::Enter if quiz.complete() => {
                     self.quiz = None;
-                    if let Err(e) = self.start_quiz() {
-                        self.status = Some(format!("{e:#}"));
-                    }
+                    self.start_quiz()?;
                 }
                 _ => quiz.key(key),
             }
         } else {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => return false,
-                KeyCode::Enter => {
-                    if let Err(e) = self.start_quiz() {
-                        self.status = Some(format!("{e:#}"));
+            match &mut self.library {
+                Library::Words(book) => match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') if book.is_index() => return Ok(false),
+                    KeyCode::Tab if book.is_index() => self.library = Self::saved()?,
+                    KeyCode::Char('r') if book.is_index() => self.start_quiz()?,
+                    _ => self.editor = book.key(key.code)?,
+                },
+                Library::Saved(cards) => match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => return Ok(false),
+                    KeyCode::Tab => {
+                        self.library = Library::Words(Notebook::open(
+                            cards.current().map(|c| c.word.as_str()),
+                            false,
+                        )?)
                     }
-                }
-                KeyCode::Delete => {
-                    if let Some(card) = self.library.current() {
-                        match Bookmarks::locate().and_then(|s| s.remove(card)) {
-                            Ok(()) => self.library.remove_current(),
-                            Err(e) => self.status = Some(format!("{e:#}")),
+                    KeyCode::Enter => self.start_quiz()?,
+                    KeyCode::Char('n') => {
+                        if let Some(card) = cards.current() {
+                            self.editor = Some(NoteEditor::new(&card.word, Some(card)));
                         }
                     }
-                }
-                _ => self.library.key(key.code),
+                    KeyCode::Delete => {
+                        if let Some(card) = cards.current() {
+                            Bookmarks::locate()?.remove(card)?;
+                            cards.remove_current();
+                        }
+                    }
+                    _ => cards.key(key.code),
+                },
             }
         }
-        true
+        Ok(true)
     }
 
     pub fn paste(&mut self, text: &str) {
-        if let Some(quiz) = &mut self.quiz {
+        if let Some(editor) = &mut self.editor {
+            editor.paste(text);
+        } else if let Some(quiz) = &mut self.quiz {
             quiz.paste(text);
         }
     }
@@ -94,45 +172,60 @@ impl Study {
         let area = frame.area().inner(Margin::new(1, 0));
         let [content, footer] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+        if let Some(editor) = &mut self.editor {
+            editor.draw(frame, content, footer);
+            return;
+        }
         if let Some(quiz) = &mut self.quiz {
             quiz.draw(frame, content, footer);
             return;
         }
-        let [title, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(content);
-        frame.render_widget(
-            Line::styled("Saved senses", Style::new().bold().cyan()),
-            title,
-        );
-        if self.library.current().is_some() {
-            self.library.draw(frame, body, true);
-            draw_controls(
-                frame,
-                footer,
-                &[
-                    ("Enter", "quiz"),
-                    ("Esc", "back"),
-                    ("Del", "remove"),
-                    ("↑↓", "select"),
-                    ("PgUp/PgDn", "scroll"),
-                ],
-            );
-        } else {
-            frame.render_widget(
-                Paragraph::new("No saved senses. Press s in an entry to save one.")
-                    .wrap(Wrap { trim: false }),
-                body,
-            );
-            draw_controls(frame, footer, &[("Esc", "back")]);
+        match &mut self.library {
+            Library::Words(book) => book.draw(frame, content, footer),
+            Library::Saved(cards) => {
+                let [title, body] =
+                    Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(content);
+                frame.render_widget(
+                    Line::styled("Saved senses", Style::new().bold().cyan()),
+                    title,
+                );
+                if cards.current().is_some() {
+                    cards.draw(frame, body, true);
+                    draw_controls(
+                        frame,
+                        footer,
+                        &[
+                            ("Enter", "quiz"),
+                            ("Tab", "My words"),
+                            ("n", "note"),
+                            ("Esc", "back"),
+                            ("Del", "remove"),
+                            ("↑↓", "select"),
+                            ("PgUp/PgDn", "scroll"),
+                        ],
+                    );
+                } else {
+                    frame.render_widget(
+                        Paragraph::new("No saved senses. Press s in an entry to save one.")
+                            .wrap(Wrap { trim: false }),
+                        body,
+                    );
+                    draw_controls(frame, footer, &[("Tab", "My words"), ("Esc", "back")]);
+                }
+            }
         }
-        if let Some(error) = &self.status {
-            frame.render_widget(Line::styled(error.as_str(), Style::new().yellow()), footer);
+        if let Some(message) = &self.status {
+            frame.render_widget(ratatui::widgets::Clear, footer);
+            frame.render_widget(
+                Line::styled(message.as_str(), Style::new().yellow()),
+                footer,
+            );
         }
     }
 }
 
-pub fn run(quiz: bool) -> Result<()> {
-    let mut study = Study::open(quiz);
+pub fn run(start: Start) -> Result<()> {
+    let mut study = Study::open(start, None);
     terminal_session(|terminal| {
         loop {
             terminal.draw(|frame| study.draw(frame))?;

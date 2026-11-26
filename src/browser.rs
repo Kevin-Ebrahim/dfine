@@ -1,6 +1,8 @@
 mod cards;
 mod input;
 mod meanings;
+mod note;
+pub(crate) mod notebook;
 mod page;
 mod pronunciations;
 mod quiz;
@@ -43,7 +45,9 @@ struct Reader {
     link_index: usize,
     playback: Playback,
     panel: ReaderPanel,
-    notice: Option<(&'static str, Instant)>,
+    editor: Option<note::NoteEditor>,
+    favourite: bool,
+    notice: Option<(String, Instant)>,
 }
 
 impl Reader {
@@ -60,11 +64,31 @@ impl Reader {
         let playback = self.playback.refresh();
         let notice = self
             .notice
+            .as_ref()
             .and_then(|(_, end)| end.checked_duration_since(Instant::now()));
         if notice.is_none() {
             self.notice = None;
         }
         playback.into_iter().chain(notice).min()
+    }
+
+    fn notify(&mut self, message: impl Into<String>) {
+        self.notice = Some((message.into(), Instant::now() + Duration::from_secs(2)));
+    }
+
+    fn toggle_favourite(&mut self) {
+        let on = !self.favourite;
+        match Bookmarks::locate().and_then(|s| s.set_favourite(self.page.entry(), on)) {
+            Ok(()) => {
+                self.favourite = on;
+                self.notify(if on {
+                    "Added to favourites"
+                } else {
+                    "Removed from favourites"
+                });
+            }
+            Err(e) => self.notify(format!("{e:#}")),
+        }
     }
 
     fn panel_key(&mut self, key: KeyEvent) {
@@ -76,7 +100,11 @@ impl Reader {
         match &mut self.panel {
             ReaderPanel::Sounds(picker) => picker.key(key, self.page.entry(), &mut self.playback),
             ReaderPanel::Save(picker) => {
-                if key.code != KeyCode::Enter {
+                if key.code == KeyCode::Char('n') {
+                    if let Some((card, _)) = picker.chosen() {
+                        self.editor = Some(note::NoteEditor::new(&card.word, Some(card)));
+                    }
+                } else if key.code != KeyCode::Enter {
                     picker.list.key(key.code);
                 } else if let Some((card, position)) = picker.chosen() {
                     match Bookmarks::locate().and_then(|store| store.save(card)) {
@@ -88,7 +116,7 @@ impl Reader {
                             } else {
                                 "Already saved"
                             };
-                            self.notice = Some((message, Instant::now() + Duration::from_secs(2)));
+                            self.notify(message);
                         }
                         Err(e) => picker.error = Some(format!("{e:#}")),
                     }
@@ -125,8 +153,11 @@ impl Reader {
             }
             return button;
         }
-        if let Some((message, _)) = self.notice {
-            frame.render_widget(Line::styled(message, Style::new().cyan()), controls);
+        if let Some((message, _)) = &self.notice {
+            frame.render_widget(
+                Line::styled(message.as_str(), Style::new().cyan()),
+                controls,
+            );
             return button;
         }
         let mut keys = vec![("Esc", "back")];
@@ -145,7 +176,17 @@ impl Reader {
             }
         }
         keys.extend([
+            (
+                "f",
+                if self.favourite {
+                    "unfavourite"
+                } else {
+                    "favourite"
+                },
+            ),
+            ("n", "note"),
             ("s", "save"),
+            ("m", "My words"),
             ("b", "saved"),
             ("↑↓", "scroll"),
             ("PgUp/PgDn", "page"),
@@ -241,6 +282,9 @@ impl<'a> Browser<'a> {
         if let Some(previous) = self.readers.last_mut() {
             previous.playback = Playback::Idle;
         }
+        let favourite = Bookmarks::locate()
+            .and_then(|store| store.is_favourite(&entry.word))
+            .unwrap_or(false);
         let mut page = page::Page::new(entry, true);
         if let Some(focus) = focus {
             page.focus(focus);
@@ -252,6 +296,8 @@ impl<'a> Browser<'a> {
             playback: Playback::Idle,
             panel: ReaderPanel::Article,
             notice: None,
+            editor: None,
+            favourite,
         });
         Ok(())
     }
@@ -296,20 +342,46 @@ impl<'a> Browser<'a> {
         if let Some(study) = &mut self.study {
             if !study.key(key) {
                 self.study = None;
+                if let Some(reader) = self.readers.last_mut()
+                    && let Ok(on) =
+                        Bookmarks::locate().and_then(|s| s.is_favourite(&reader.page.entry().word))
+                {
+                    reader.favourite = on;
+                }
             }
             return Ok(true);
         }
-        let open_saved = key.code == KeyCode::Char('b')
-            && (key.modifiers.contains(KeyModifiers::CONTROL)
-                || self
-                    .readers
-                    .last()
-                    .is_some_and(|r| matches!(r.panel, ReaderPanel::Article)));
-        if open_saved {
-            if let Some(reader) = self.readers.last_mut() {
-                reader.playback = Playback::Idle;
+        if let Some(reader) = self.readers.last_mut()
+            && let Some(editor) = &mut reader.editor
+        {
+            match editor.key(key) {
+                note::Outcome::Editing => {}
+                note::Outcome::Cancelled => reader.editor = None,
+                note::Outcome::Saved(_) => {
+                    reader.editor = None;
+                    reader.panel = ReaderPanel::Article;
+                    reader.notify("Note saved");
+                }
             }
-            self.study = Some(study::Study::open(false));
+            return Ok(true);
+        }
+        let article = self
+            .readers
+            .last()
+            .is_some_and(|r| matches!(r.panel, ReaderPanel::Article));
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let start = match key.code {
+            KeyCode::Char('b') if ctrl || article => Some(study::Start::Saved),
+            KeyCode::Char('m') if article && !ctrl => Some(study::Start::Words),
+            KeyCode::Char('n') if ctrl => Some(study::Start::Words),
+            _ => None,
+        };
+        if let Some(start) = start {
+            let word = self.readers.last_mut().map(|r| {
+                r.playback = Playback::Idle;
+                r.page.entry().word.as_str()
+            });
+            self.study = Some(study::Study::open(start, word));
             return Ok(true);
         }
         if let Some(reader) = self.readers.last_mut() {
@@ -326,6 +398,17 @@ impl<'a> Browser<'a> {
                 }
                 KeyCode::Char('/') => self.readers.clear(),
                 KeyCode::Char('q') => return Ok(false),
+                KeyCode::Char('f')
+                    if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                {
+                    reader.toggle_favourite()
+                }
+                KeyCode::Char('n')
+                    if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+                {
+                    reader.playback = Playback::Idle;
+                    reader.editor = Some(note::NoteEditor::new(&reader.page.entry().word, None));
+                }
                 KeyCode::Char('s')
                     if key.modifiers.is_empty() && key.kind == KeyEventKind::Press =>
                 {
@@ -415,6 +498,9 @@ impl<'a> Browser<'a> {
         let Some(reader) = self.readers.last_mut() else {
             return;
         };
+        if reader.editor.is_some() {
+            return;
+        }
         if let ReaderPanel::Sounds(picker) = &mut reader.panel {
             picker.mouse(mouse, reader.page.entry(), &mut reader.playback);
             return;
@@ -453,6 +539,10 @@ impl<'a> Browser<'a> {
         let [content, footer] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
         if let Some(reader) = self.readers.last_mut() {
+            if let Some(editor) = &mut reader.editor {
+                editor.draw(frame, content, footer);
+                return;
+            }
             if let ReaderPanel::Sounds(picker) = &mut reader.panel {
                 picker.draw(
                     frame,
@@ -483,6 +573,7 @@ impl<'a> Browser<'a> {
                         footer,
                         &[
                             ("Enter", "save"),
+                            ("n", "note"),
                             ("Esc", "back"),
                             ("↑↓", "choose"),
                             ("PgUp/PgDn", "scroll"),
@@ -524,12 +615,18 @@ impl<'a> Browser<'a> {
             self.draw_list(frame, body);
         }
         let help: &[(&str, &str)] = if self.matches.is_empty() {
-            &[("Tab", "meaning"), ("Ctrl+B", "saved"), ("Esc", "quit")]
+            &[
+                ("Tab", "meaning"),
+                ("Ctrl+N", "My words"),
+                ("Ctrl+B", "saved"),
+                ("Esc", "quit"),
+            ]
         } else {
             &[
                 ("↑↓", "select"),
                 ("Enter", "read"),
                 ("Tab", "meaning"),
+                ("Ctrl+N", "My words"),
                 ("Ctrl+B", "saved"),
                 ("Esc", "quit"),
             ]
@@ -570,10 +667,9 @@ impl<'a> Browser<'a> {
         let mut mouse_enabled = false;
         loop {
             let reading = self.study.is_none()
-                && self
-                    .readers
-                    .last()
-                    .is_some_and(|r| !matches!(r.panel, ReaderPanel::Save(_)));
+                && self.readers.last().is_some_and(|r| {
+                    r.editor.is_none() && !matches!(r.panel, ReaderPanel::Save(_))
+                });
             if reading != mouse_enabled {
                 if reading {
                     crossterm::execute!(io::stdout(), EnableMouseCapture)?;
@@ -601,9 +697,13 @@ impl<'a> Browser<'a> {
             match event::read()? {
                 Event::Key(key) if !self.key(key)? => return Ok(()),
                 Event::Mouse(mouse) => self.mouse(mouse),
-                Event::Paste(text) if self.study.is_some() || self.readers.is_empty() => {
+                Event::Paste(text) => {
                     if let Some(study) = &mut self.study {
                         study.paste(&text);
+                    } else if let Some(reader) = self.readers.last_mut() {
+                        if let Some(editor) = &mut reader.editor {
+                            editor.paste(&text);
+                        }
                     } else if self.by_meaning {
                         self.meanings.paste(&text);
                     } else {

@@ -40,7 +40,10 @@ struct Args {
     /// Browse saved senses, or print them when piped.
     #[arg(long, conflicts_with_all = ["word", "interactive", "quiz", "reverse", "info", "install"])]
     saved: bool,
-    /// Quiz yourself on your saved senses.
+    /// Open My words, or print your notebook when piped.
+    #[arg(long, visible_alias = "profile", conflicts_with_all = ["word", "all", "say", "interactive", "saved", "quiz", "reverse", "info", "install"])]
+    my_words: bool,
+    /// Quiz yourself on saved senses and your own sentences.
     #[arg(long, conflicts_with_all = ["word", "interactive", "reverse", "info", "install"])]
     quiz: bool,
     /// Read this SQLite dictionary.
@@ -63,13 +66,23 @@ fn run(args: Args) -> Result<ExitCode> {
         writeln!(io::stdout().lock(), "Installed {}", path.display())?;
         return Ok(ExitCode::SUCCESS);
     }
-    if args.saved || args.quiz {
+    if args.saved || args.quiz || args.my_words {
         let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
         if terminal {
-            browser::study::run(args.quiz)?;
+            use browser::study::Start;
+            let start = if args.my_words {
+                Start::Words
+            } else if args.quiz {
+                Start::Quiz
+            } else {
+                Start::Saved
+            };
+            browser::study::run(start)?;
+        } else if args.my_words {
+            browser::notebook::print(io::BufWriter::new(io::stdout().lock()))?;
         } else {
             ensure!(!args.quiz, "the quiz needs an interactive terminal");
-            let cards = bookmarks::Bookmarks::locate()?.list(false)?;
+            let cards = bookmarks::Bookmarks::locate()?.list()?;
             let mut out = io::BufWriter::new(io::stdout().lock());
             for (i, card) in cards.iter().enumerate() {
                 if i > 0 {

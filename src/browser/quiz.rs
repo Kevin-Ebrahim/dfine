@@ -8,11 +8,12 @@ use ratatui::widgets::Paragraph;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{draw_controls, draw_input, input::Input};
-use crate::bookmarks::Card;
+use crate::bookmarks::{Card, PersonalWord};
 
-fn clue(card: &Card) -> String {
-    let answer: Vec<_> = card.word.split_word_bounds().map(lookup_key).collect();
-    let tokens: Vec<_> = card.gloss.split_word_bounds().collect();
+fn masked_clue(word: &str, text: &str) -> Option<String> {
+    let answer: Vec<_> = word.split_word_bounds().map(lookup_key).collect();
+    let tokens: Vec<_> = text.split_word_bounds().collect();
+    let mut matched = false;
     let mut masked = String::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -24,6 +25,7 @@ fn clue(card: &Card) -> String {
                     .all(|(token, part)| lookup_key(token) == *part)
             })
         {
+            matched = true;
             masked.push_str("____");
             i += answer.len();
         } else {
@@ -31,7 +33,33 @@ fn clue(card: &Card) -> String {
             i += 1;
         }
     }
-    masked
+    matched.then_some(masked)
+}
+
+enum Question {
+    Definition(Card),
+    Sentence {
+        word: String,
+        text: String,
+        clue: String,
+        sense: Option<Card>,
+    },
+}
+
+impl Question {
+    fn word(&self) -> &str {
+        match self {
+            Self::Definition(card) => &card.word,
+            Self::Sentence { word, .. } => word,
+        }
+    }
+
+    fn sense(&self) -> Option<&Card> {
+        match self {
+            Self::Definition(card) => Some(card),
+            Self::Sentence { sense, .. } => sense.as_ref(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -42,7 +70,7 @@ enum Grade {
 }
 
 pub(super) struct Quiz {
-    cards: Vec<Card>,
+    cards: Vec<Question>,
     index: usize,
     score: usize,
     grade: Option<Grade>,
@@ -52,7 +80,27 @@ pub(super) struct Quiz {
 }
 
 impl Quiz {
-    pub fn new(cards: Vec<Card>) -> Self {
+    pub fn from_words(words: Vec<(String, PersonalWord)>) -> Self {
+        let mut questions = Vec::new();
+        for (word, record) in words {
+            questions.extend(record.senses.into_iter().map(Question::Definition));
+            for note in record.notes {
+                let text = note.fields.sentence;
+                if let Some(clue) = masked_clue(&word, &text) {
+                    questions.push(Question::Sentence {
+                        word: word.clone(),
+                        text,
+                        clue,
+                        sense: note.sense,
+                    });
+                }
+            }
+        }
+        fastrand::shuffle(&mut questions);
+        Self::new(questions)
+    }
+
+    fn new(cards: Vec<Question>) -> Self {
         Self {
             cards,
             index: 0,
@@ -89,7 +137,7 @@ impl Quiz {
             }
             KeyCode::Enter if !self.answer.text.trim().is_empty() => {
                 let correct =
-                    lookup_key(&self.answer.text) == lookup_key(&self.cards[self.index].word);
+                    lookup_key(&self.answer.text) == lookup_key(self.cards[self.index].word());
                 self.score += usize::from(correct);
                 self.grade = Some(if correct {
                     Grade::Correct
@@ -118,10 +166,10 @@ impl Quiz {
                 ),
                 content,
             );
-            draw_controls(frame, footer, &[("Enter", "quiz again"), ("Esc", "saved")]);
+            draw_controls(frame, footer, &[("Enter", "quiz again"), ("Esc", "back")]);
             return;
         }
-        let card = &self.cards[self.index];
+        let question = &self.cards[self.index];
         let [heading, rest] =
             Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(content);
         frame.render_widget(
@@ -138,8 +186,8 @@ impl Quiz {
                 Grade::Incorrect => "Incorrect",
                 Grade::Revealed => "Answer",
             };
-            let mut heading = format!("{verdict} · {}", card.word);
-            if let Some(ipa) = &card.ipa {
+            let mut heading = format!("{verdict} · {}", question.word());
+            if let Some(ipa) = question.sense().and_then(|card| card.ipa.as_deref()) {
                 heading.push_str("  ");
                 heading.push_str(ipa);
             }
@@ -151,7 +199,7 @@ impl Quiz {
             draw_controls(
                 frame,
                 footer,
-                &[("Enter", "next"), ("Esc", "saved"), ("PgUp/PgDn", "scroll")],
+                &[("Enter", "next"), ("Esc", "back"), ("PgUp/PgDn", "scroll")],
             );
             rest
         } else {
@@ -161,42 +209,58 @@ impl Quiz {
             draw_controls(
                 frame,
                 footer,
-                &[("Enter", "check"), ("Tab", "reveal"), ("Esc", "saved")],
+                &[("Enter", "check"), ("Tab", "reveal"), ("Esc", "back")],
             );
             body
         };
         let width = usize::from(body.width).max(1);
-        if self.grade.is_some() || lookup_key(&card.part) != lookup_key(&card.word) {
-            let mut part = card.part.clone();
-            if self.grade.is_some() && !card.labels.is_empty() {
-                part.push_str(" · ");
-                part.push_str(&card.labels.join(", "));
-            }
+        if let Question::Sentence { text, clue, .. } = question {
+            lines.push(Line::styled("My sentence", Style::new().dim()));
+            let sentence = if self.grade.is_some() { text } else { clue };
             lines.extend(
-                textwrap::wrap(&part, width)
+                textwrap::wrap(sentence, width)
                     .into_iter()
-                    .map(|s| Line::styled(s.into_owned(), Style::new().dim())),
+                    .map(|s| Line::raw(s.into_owned())),
             );
         }
-        let gloss = if self.grade.is_some() {
-            card.gloss.clone()
-        } else {
-            clue(card)
-        };
-        lines.extend(
-            textwrap::wrap(&gloss, width)
-                .into_iter()
-                .map(|s| Line::raw(s.into_owned())),
-        );
-        if self.grade.is_some()
-            && let Some(example) = &card.example
+        if let Some(card) = question.sense()
+            && (matches!(question, Question::Definition(_)) || self.grade.is_some())
         {
-            lines.push(Line::default());
+            if matches!(question, Question::Sentence { .. }) {
+                lines.push(Line::default());
+            }
+            if self.grade.is_some() || lookup_key(&card.part) != lookup_key(&card.word) {
+                let mut part = card.part.clone();
+                if self.grade.is_some() && !card.labels.is_empty() {
+                    part.push_str(" · ");
+                    part.push_str(&card.labels.join(", "));
+                }
+                lines.extend(
+                    textwrap::wrap(&part, width)
+                        .into_iter()
+                        .map(|s| Line::styled(s.into_owned(), Style::new().dim())),
+                );
+            }
+            let masked = self
+                .grade
+                .is_none()
+                .then(|| masked_clue(&card.word, &card.gloss))
+                .flatten();
             lines.extend(
-                textwrap::wrap(&format!("“{example}”"), width)
+                textwrap::wrap(masked.as_deref().unwrap_or(&card.gloss), width)
                     .into_iter()
-                    .map(|s| Line::styled(s.into_owned(), Style::new().italic())),
+                    .map(|s| Line::raw(s.into_owned())),
             );
+            if self.grade.is_some()
+                && let Some(example) = &card.example
+            {
+                lines.push(Line::default());
+                lines.extend(
+                    textwrap::wrap(&format!("“{example}”"), width)
+                        .into_iter()
+                        .map(|s| Line::styled(s.into_owned(), Style::new().italic())),
+                );
+            }
         }
         self.height = usize::from(body.height);
         self.scroll = self.scroll.min(lines.len().saturating_sub(self.height));
@@ -219,16 +283,50 @@ mod tests {
     }
 
     #[test]
+    fn personal_sentences_make_quiz_clues_even_without_a_saved_sense() {
+        use crate::bookmarks::{Note, NoteFields};
+        let mut record = PersonalWord::default();
+        for sentence in [
+            "A WRY smile and another wry look.",
+            "Only a wryly phrased remark.",
+        ] {
+            record.notes.push(Note {
+                id: 1,
+                revision: 0,
+                created: String::new(),
+                sense: None,
+                fields: NoteFields {
+                    sentence: sentence.into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let mut quiz = Quiz::from_words(vec![("wry".into(), record)]);
+        let [Question::Sentence { clue, text, .. }] = quiz.cards.as_slice() else {
+            panic!("expected one sentence question");
+        };
+        assert_eq!(clue, "A ____ smile and another ____ look.");
+        assert_eq!(text, "A WRY smile and another wry look.");
+        quiz.paste("WRY");
+        quiz.key(KeyCode::Enter.into());
+        assert_eq!(quiz.score, 1);
+    }
+
+    #[test]
     fn hide_the_saved_word_or_phrase_until_the_answer_is_checked() {
         assert_eq!(
-            clue(&card("bass", "A BASS guitar or bass, unlike a bassoon.")),
+            masked_clue("bass", "A BASS guitar or bass, unlike a bassoon.").unwrap(),
             "A ____ guitar or ____, unlike a bassoon."
         );
         assert_eq!(
-            clue(&card("on the fence", "Stay on the fence.")),
+            masked_clue("on the fence", "Stay on the fence.").unwrap(),
             "Stay ____."
         );
-        let mut quiz = Quiz::new(vec![card("bass", "A fish."), card("go", "To move.")]);
+        assert!(masked_clue("bass", "A bassoon.").is_none());
+        let mut quiz = Quiz::new(vec![
+            Question::Definition(card("bass", "A fish.")),
+            Question::Definition(card("go", "To move.")),
+        ]);
         quiz.paste(" Bass ");
         quiz.key(KeyCode::Enter.into());
         assert!(matches!(quiz.grade, Some(Grade::Correct)));

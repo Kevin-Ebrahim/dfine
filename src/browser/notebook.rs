@@ -1,0 +1,397 @@
+use std::io::Write;
+
+use anyhow::Result;
+use crossterm::event::KeyCode;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::Line;
+use ratatui::widgets::{List, ListState, Paragraph, Wrap};
+
+use super::{cards::split_detail, draw_controls, note::NoteEditor, page::Page};
+use crate::bookmarks::{Bookmarks, Card, Note, PersonalWord};
+
+enum Item<'a> {
+    Note(&'a Note),
+    Sense(&'a Card),
+    Favourite,
+}
+
+impl Item<'_> {
+    fn title(&self) -> String {
+        match self {
+            Self::Favourite => "Dictionary entry".into(),
+            Self::Sense(card) => format!("{}  {}", card.part, card.gloss),
+            Self::Note(note) => {
+                let (field, text) = note
+                    .fields
+                    .fields()
+                    .into_iter()
+                    .find(|(_, t)| !t.is_empty())
+                    .unwrap_or(("Note", ""));
+                format!("{field}  {}", text.lines().next().unwrap_or_default())
+            }
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut lines = Vec::new();
+        let sense = match self {
+            Self::Note(note) => {
+                lines.push(note.created.clone());
+                for (label, value) in note.fields.fields() {
+                    if !value.is_empty() {
+                        lines.push(format!("{label}\n{value}"));
+                    }
+                }
+                note.sense.as_ref()
+            }
+            Self::Sense(card) => Some(*card),
+            Self::Favourite => None,
+        };
+        if let Some(card) = sense {
+            let mut head = card.part.clone();
+            if let Some(ipa) = &card.ipa {
+                head.push_str(&format!("  {ipa}"));
+            }
+            if !card.labels.is_empty() {
+                head.push_str(&format!(" · {}", card.labels.join(", ")));
+            }
+            lines.push(format!("{head}\n{}", card.gloss));
+            if let Some(example) = &card.example {
+                lines.push(format!("“{example}”"));
+            }
+        }
+        lines.join("\n\n")
+    }
+}
+
+fn items(record: &PersonalWord) -> impl Iterator<Item = Item<'_>> {
+    record
+        .notes
+        .iter()
+        .map(Item::Note)
+        .chain(record.senses.iter().map(Item::Sense))
+        .chain(record.favourite.then_some(Item::Favourite))
+}
+
+pub fn print(mut out: impl Write) -> Result<()> {
+    for (i, (word, record)) in Bookmarks::locate()?.words()?.iter().enumerate() {
+        if i != 0 {
+            writeln!(out)?;
+        }
+        writeln!(out, "{}{word}", if record.favourite { "★ " } else { "" })?;
+        for item in items(record).filter(|item| !matches!(item, Item::Favourite)) {
+            writeln!(out, "{}", item.text())?;
+        }
+    }
+    out.flush()?;
+    Ok(())
+}
+
+struct Detail {
+    selection: ListState,
+    entry: Option<Page>,
+    offset: usize,
+    height: usize,
+    confirming: bool,
+}
+
+pub(super) struct Notebook {
+    words: Vec<(String, PersonalWord)>,
+    favourites_only: bool,
+    selection: ListState,
+    detail: Option<Detail>,
+}
+
+impl Notebook {
+    pub fn open(preselect: Option<&str>, favourites_only: bool) -> Result<Self> {
+        let mut words = Bookmarks::locate()?.words()?;
+        if favourites_only {
+            words.retain(|(_, data)| data.favourite);
+        }
+        let selected = preselect
+            .and_then(|word| words.iter().position(|(w, _)| w == word))
+            .or_else(|| (!words.is_empty()).then_some(0));
+        Ok(Self {
+            words,
+            favourites_only,
+            selection: ListState::default().with_selected(selected),
+            detail: None,
+        })
+    }
+
+    pub fn is_index(&self) -> bool {
+        self.detail.is_none()
+    }
+
+    fn open_detail(&mut self, note_id: Option<i64>, fallback: usize) -> Result<()> {
+        let Some(idx) = self.selection.selected() else {
+            return Ok(());
+        };
+        let (word, record) = &self.words[idx];
+        let index = note_id
+            .and_then(|id| record.notes.iter().position(|n| n.id == id))
+            .unwrap_or(fallback)
+            .min(items(record).count().saturating_sub(1));
+        let entry = if record.favourite {
+            Bookmarks::locate()?
+                .favourite_entry(word)?
+                .map(|e| Page::new(e, true))
+        } else {
+            None
+        };
+        self.detail = Some(Detail {
+            selection: ListState::default().with_selected(Some(index)),
+            entry,
+            offset: 0,
+            height: 1,
+            confirming: false,
+        });
+        Ok(())
+    }
+
+    pub fn reload(&mut self, note_id: Option<i64>) -> Result<()> {
+        let word = self.selection.selected().map(|i| self.words[i].0.clone());
+        let detail_index = self
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.selection.selected());
+        let mut next = Self::open(word.as_deref(), self.favourites_only)?;
+        if let Some(index) = detail_index
+            && next
+                .selection
+                .selected()
+                .is_some_and(|i| Some(&next.words[i].0) == word.as_ref())
+        {
+            next.open_detail(note_id, index)?;
+        }
+        *self = next;
+        Ok(())
+    }
+
+    pub fn key(&mut self, key: KeyCode) -> Result<Option<NoteEditor>> {
+        if key == KeyCode::Char('f') && self.is_index() {
+            let word = self.selection.selected().map(|i| self.words[i].0.as_str());
+            *self = Self::open(word, !self.favourites_only)?;
+            return Ok(None);
+        }
+        let Some(index) = self.selection.selected() else {
+            return Ok(None);
+        };
+        let (word, record) = &self.words[index];
+        let Some(detail) = &mut self.detail else {
+            match key {
+                KeyCode::Enter => self.open_detail(None, 0)?,
+                KeyCode::Char('n') => return Ok(Some(NoteEditor::new(word, None))),
+                _ => move_list(&mut self.selection, key, self.words.len()),
+            }
+            return Ok(None);
+        };
+        let selected = detail.selection.selected().unwrap_or(0);
+        let Some(item) = items(record).nth(selected) else {
+            return Ok(None);
+        };
+        if detail.confirming {
+            detail.confirming = false;
+            if key == KeyCode::Char('y') {
+                let store = Bookmarks::locate()?;
+                match item {
+                    Item::Note(note) => store.remove_note(note)?,
+                    Item::Sense(card) => store.remove(card)?,
+                    Item::Favourite => store.remove_favourite(word)?,
+                }
+                self.reload(None)?;
+            }
+            return Ok(None);
+        }
+        match key {
+            KeyCode::Esc => self.detail = None,
+            KeyCode::Char('n') => {
+                let sense = match item {
+                    Item::Sense(card) => Some(card),
+                    _ => None,
+                };
+                return Ok(Some(NoteEditor::new(word, sense)));
+            }
+            KeyCode::Char('e') => {
+                if let Item::Note(note) = item {
+                    return Ok(Some(NoteEditor::edit(word, note)));
+                }
+            }
+            KeyCode::Delete => detail.confirming = true,
+            KeyCode::PageDown | KeyCode::PageUp => {
+                let step =
+                    detail.height.max(1) as isize * if key == KeyCode::PageUp { -1 } else { 1 };
+                if matches!(item, Item::Favourite)
+                    && let Some(page) = &mut detail.entry
+                {
+                    page.scroll(step);
+                } else {
+                    detail.offset = detail.offset.saturating_add_signed(step);
+                }
+            }
+            _ => {
+                move_list(&mut detail.selection, key, items(record).count());
+                if detail.selection.selected() != Some(selected) {
+                    detail.offset = 0;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame, content: Rect, footer: Rect) {
+        let [title, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(content);
+        if let Some(detail) = &mut self.detail
+            && let Some(index) = self.selection.selected()
+        {
+            let (word, record) = &self.words[index];
+            let star = if record.favourite { "★ " } else { "" };
+            frame.render_widget(
+                Line::styled(
+                    format!("My words · {star}{word}"),
+                    Style::new().bold().cyan(),
+                ),
+                title,
+            );
+            let (list, preview) = split_detail(frame, body);
+            let rows = items(record).map(|i| i.title());
+            frame.render_stateful_widget(
+                List::new(rows)
+                    .highlight_symbol("› ")
+                    .highlight_style(Style::new().black().on_cyan()),
+                list,
+                &mut detail.selection,
+            );
+            let selected = detail
+                .selection
+                .selected()
+                .and_then(|i| items(record).nth(i));
+            let is_note = matches!(selected, Some(Item::Note(_)));
+            detail.height = usize::from(preview.height);
+            if let Some(item) = &selected {
+                if matches!(item, Item::Favourite) {
+                    if let Some(page) = &mut detail.entry {
+                        page.draw(frame, preview);
+                    }
+                } else {
+                    let text = item.text();
+                    let lines = textwrap::wrap(&text, usize::from(preview.width).max(1));
+                    detail.offset = detail.offset.min(lines.len().saturating_sub(detail.height));
+                    let visible: Vec<_> = lines
+                        .into_iter()
+                        .skip(detail.offset)
+                        .take(detail.height)
+                        .map(Line::raw)
+                        .collect();
+                    frame.render_widget(Paragraph::new(visible), preview);
+                }
+            }
+            if detail.confirming {
+                let label = match selected {
+                    Some(Item::Note(_)) => "note",
+                    Some(Item::Sense(_)) => "saved sense",
+                    _ => "favourite",
+                };
+                frame.render_widget(
+                    Line::styled(
+                        format!("Remove {label}?  y confirm   Esc cancel"),
+                        Style::new().yellow(),
+                    ),
+                    footer,
+                );
+            } else {
+                let mut controls = vec![("n", "note")];
+                if is_note {
+                    controls.push(("e", "edit"));
+                }
+                controls.extend([
+                    ("Esc", "back"),
+                    ("Del", "remove"),
+                    ("↑↓", "select"),
+                    ("PgUp/PgDn", "scroll"),
+                ]);
+                draw_controls(frame, footer, &controls);
+            }
+            return;
+        }
+        let heading = if self.favourites_only {
+            "My words · Favourites"
+        } else {
+            "My words"
+        };
+        frame.render_widget(Line::styled(heading, Style::new().bold().cyan()), title);
+        let filter = (
+            "f",
+            if self.favourites_only {
+                "all words"
+            } else {
+                "favourites"
+            },
+        );
+        if self.words.is_empty() {
+            let hint = if self.favourites_only {
+                "Press f in a dictionary entry to add a favourite."
+            } else {
+                "Press f to favourite a word or n to add a note in the reader."
+            };
+            frame.render_widget(Paragraph::new(hint).wrap(Wrap { trim: false }), body);
+            draw_controls(
+                frame,
+                footer,
+                &[filter, ("Tab", "saved senses"), ("Esc", "back")],
+            );
+            return;
+        }
+        let list = List::new(self.words.iter().map(|(word, record)| {
+            let mut line = Line::raw(format!(
+                "{} {word}",
+                if record.favourite { "★" } else { " " }
+            ));
+            let mut counts = Vec::new();
+            for (n, label) in [(record.notes.len(), "note"), (record.senses.len(), "sense")] {
+                if n != 0 {
+                    counts.push(format!("{n} {label}{}", if n == 1 { "" } else { "s" }));
+                }
+            }
+            if !counts.is_empty() {
+                line.push_span(ratatui::text::Span::styled(
+                    format!("  {}", counts.join(" · ")),
+                    Style::new().dim(),
+                ));
+            }
+            line
+        }))
+        .highlight_style(Style::new().black().on_cyan())
+        .highlight_symbol("› ");
+        frame.render_stateful_widget(list, body, &mut self.selection);
+        draw_controls(
+            frame,
+            footer,
+            &[
+                ("Enter", "open"),
+                filter,
+                ("n", "note"),
+                ("r", "quiz"),
+                ("Tab", "saved senses"),
+                ("Esc", "back"),
+            ],
+        );
+    }
+}
+
+fn move_list(state: &mut ListState, key: KeyCode, count: usize) {
+    let Some(index) = state.selected() else {
+        return;
+    };
+    let last = count.saturating_sub(1);
+    match key {
+        KeyCode::Up | KeyCode::Char('k') => state.select(Some(index.saturating_sub(1))),
+        KeyCode::Down | KeyCode::Char('j') => state.select(Some((index + 1).min(last))),
+        KeyCode::Home => state.select(Some(0)),
+        KeyCode::End => state.select(Some(last)),
+        _ => {}
+    }
+}

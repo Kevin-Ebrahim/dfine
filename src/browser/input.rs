@@ -18,7 +18,7 @@ impl Input {
         self.insert(&line);
     }
 
-    fn insert(&mut self, text: &str) {
+    pub(super) fn insert(&mut self, text: &str) {
         self.text.insert_str(self.cursor, text);
         self.cursor += text.len();
     }
@@ -72,6 +72,14 @@ impl Input {
             }
         }
         true
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn set_cursor(&mut self, index: usize) {
+        self.cursor = index;
     }
 
     pub fn visible(&self, width: u16) -> (&str, u16) {
