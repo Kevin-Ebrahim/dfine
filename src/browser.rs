@@ -1,5 +1,6 @@
 mod cards;
 mod input;
+mod languages;
 mod meanings;
 mod note;
 pub(crate) mod notebook;
@@ -10,7 +11,7 @@ mod quiz;
 pub(crate) mod study;
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -26,7 +27,7 @@ use ratatui::{DefaultTerminal, Frame};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use dfine::{Dictionary, Entry, Headword, SensePosition};
+use dfine::{Dictionary, Entry, Headword, Language, SensePosition};
 use input::Input;
 use pronunciations::Pronunciations;
 
@@ -222,8 +223,10 @@ impl Reader {
     }
 }
 
-struct Browser<'a> {
-    dict: &'a Dictionary,
+struct Browser {
+    dict: Dictionary,
+    language_bar: languages::LanguageBar,
+    switch_error: Option<String>,
     input: Input,
     matches: Vec<Headword>,
     page_starts: Vec<Headword>,
@@ -238,15 +241,12 @@ struct Browser<'a> {
     study: Option<study::Study>,
 }
 
-impl<'a> Browser<'a> {
-    fn new(
-        dict: &'a Dictionary,
-        path: &Path,
-        initial: Option<&str>,
-        by_meaning: bool,
-    ) -> Result<Self> {
-        let mut app = Self {
+impl Browser {
+    fn new(dict: Dictionary, path: &Path) -> Self {
+        Self {
             dict,
+            language_bar: languages::LanguageBar::default(),
+            switch_error: None,
             input: Input::default(),
             matches: Vec::new(),
             page_starts: Vec::new(),
@@ -255,24 +255,49 @@ impl<'a> Browser<'a> {
             preview: None,
             readers: Vec::new(),
             meanings: meanings::Meanings::new(path),
-            by_meaning,
+            by_meaning: false,
             passage: None,
             study: None,
             listen_button: Rect::default(),
-        };
-        if by_meaning {
-            app.meanings.seed(initial.unwrap_or_default());
+        }
+    }
+
+    fn start(&mut self, initial: Option<&str>, by_meaning: bool, line: bool) -> Result<()> {
+        self.by_meaning = by_meaning;
+        if line {
+            self.passage = Some(passage::Passage::new(
+                &self.dict,
+                initial.unwrap_or_default(),
+            )?);
+        } else if by_meaning {
+            self.meanings.seed(initial.unwrap_or_default());
         } else if let Some(term) = initial {
-            app.input.paste(term);
+            self.input.paste(term);
         }
-        app.search()?;
-        if !by_meaning
+        self.search()?;
+        if !line
+            && !by_meaning
             && initial.is_some()
-            && let Some(word) = dict.exact(&app.input.text)?
+            && let Some(word) = self.dict.exact(&self.input.text)?
         {
-            app.open(&word)?;
+            self.open(&word)?;
         }
-        Ok(app)
+        Ok(())
+    }
+
+    fn switch_from(&mut self, previous: &Self) -> Result<()> {
+        self.input = previous.input.clone();
+        self.by_meaning = previous.by_meaning;
+        self.meanings.input = previous.meanings.input.clone();
+        self.search()?;
+        if self.by_meaning {
+            self.meanings.submit();
+        }
+        Ok(())
+    }
+
+    fn at_search(&self) -> bool {
+        self.study.is_none() && self.readers.is_empty() && self.passage.is_none()
     }
 
     fn search(&mut self) -> Result<()> {
@@ -414,7 +439,7 @@ impl<'a> Browser<'a> {
         if self.readers.is_empty()
             && let Some(view) = &mut self.passage
         {
-            match view.key(self.dict, key)? {
+            match view.key(&self.dict, key)? {
                 passage::Action::Stay => {}
                 passage::Action::Close => self.passage = None,
                 passage::Action::Open(word, action) => {
@@ -427,7 +452,7 @@ impl<'a> Browser<'a> {
             return Ok(true);
         }
         if self.readers.is_empty() && ctrl && key.code == KeyCode::Char('l') {
-            self.passage = Some(passage::Passage::new(self.dict, &self.input.text)?);
+            self.passage = Some(passage::Passage::new(&self.dict, &self.input.text)?);
             return Ok(true);
         }
         let line = self.passage.as_ref().map(passage::Passage::original);
@@ -521,7 +546,7 @@ impl<'a> Browser<'a> {
                     if let Some(index) = self.selection.selected() {
                         self.open(&self.matches[index].clone())?;
                     } else if self.input.text.unicode_words().nth(1).is_some() {
-                        self.passage = Some(passage::Passage::new(self.dict, &self.input.text)?);
+                        self.passage = Some(passage::Passage::new(&self.dict, &self.input.text)?);
                     }
                 }
                 _ if self.input.edit(key) => self.search()?,
@@ -531,22 +556,31 @@ impl<'a> Browser<'a> {
         Ok(true)
     }
 
-    fn mouse(&mut self, mouse: MouseEvent) {
+    fn mouse(&mut self, mouse: MouseEvent) -> Result<()> {
+        if self.at_search() {
+            let key = match mouse.kind {
+                MouseEventKind::ScrollUp => KeyCode::Up,
+                MouseEventKind::ScrollDown => KeyCode::Down,
+                _ => return Ok(()),
+            };
+            self.key(key.into())?;
+            return Ok(());
+        }
         if self.study.is_some() {
-            return;
+            return Ok(());
         }
         let Some(reader) = self.readers.last_mut() else {
-            return;
+            return Ok(());
         };
         if reader.editor.is_some() {
-            return;
+            return Ok(());
         }
         if let ReaderPanel::Sounds(picker) = &mut reader.panel {
             picker.mouse(mouse, reader.page.entry(), &mut reader.playback);
-            return;
+            return Ok(());
         }
         if !matches!(reader.panel, ReaderPanel::Article) {
-            return;
+            return Ok(());
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left)
@@ -560,10 +594,12 @@ impl<'a> Browser<'a> {
             MouseEventKind::ScrollUp => reader.page.scroll(-3),
             _ => {}
         }
+        Ok(())
     }
 
     fn draw(&mut self, frame: &mut Frame) {
         self.listen_button = Rect::default();
+        self.language_bar = languages::LanguageBar::default();
         let area = frame.area().inner(Margin::new(1, 0));
         if area.width < 12 || area.height < 4 {
             frame.render_widget(
@@ -631,23 +667,15 @@ impl<'a> Browser<'a> {
             view.draw(frame, content, footer);
             return;
         }
+        let [header, body] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(content);
+        let field = self.language_bar.draw(frame, header, self.dict.language);
         if self.by_meaning {
-            self.meanings.draw(frame, content, footer);
+            draw_input(frame, field, "Meaning", &self.meanings.input);
+            self.meanings.draw(frame, body, footer);
             return;
         }
-
-        let [search, body] =
-            Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(content);
-        draw_input(
-            frame,
-            search,
-            if self.dict.language.is_english() {
-                "Search"
-            } else {
-                self.dict.language.name()
-            },
-            &self.input,
-        );
+        draw_input(frame, field, "Search", &self.input);
         if area.width >= 66 {
             let [list, entry] = Layout::horizontal([
                 Constraint::Length((area.width / 3).clamp(20, 32)),
@@ -718,21 +746,18 @@ impl<'a> Browser<'a> {
         }
     }
 
-    fn event_loop(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
-        let mut mouse_enabled = false;
+    fn event_loop(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        mouse_enabled: &mut bool,
+    ) -> Result<Option<Language>> {
         loop {
-            let reading = self.study.is_none()
-                && self.readers.last().is_some_and(|r| {
-                    r.editor.is_none() && !matches!(r.panel, ReaderPanel::Save(_))
-                });
-            if reading != mouse_enabled {
-                if reading {
-                    crossterm::execute!(io::stdout(), EnableMouseCapture)?;
-                } else {
-                    crossterm::execute!(io::stdout(), DisableMouseCapture)?;
-                }
-                mouse_enabled = reading;
-            }
+            let capture = self.at_search()
+                || (self.study.is_none()
+                    && self.readers.last().is_some_and(|r| {
+                        r.editor.is_none() && !matches!(r.panel, ReaderPanel::Save(_))
+                    }));
+            capture_mouse(capture, mouse_enabled)?;
             let timeout = if let Some(reader) = self.readers.last_mut() {
                 reader.refresh()
             } else {
@@ -747,15 +772,32 @@ impl<'a> Browser<'a> {
             } else {
                 timeout
             };
-            terminal.draw(|frame| self.draw(frame))?;
+            terminal.draw(|frame| {
+                self.draw(frame);
+                if let Some(message) = &self.switch_error {
+                    let area = frame.area().inner(Margin::new(1, 0));
+                    let footer = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
+                    frame.render_widget(ratatui::widgets::Clear, footer);
+                    frame.render_widget(Line::styled(message, Style::new().yellow()), footer);
+                }
+            })?;
             if let Some(timeout) = timeout
                 && !event::poll(timeout)?
             {
                 continue;
             }
-            match event::read()? {
-                Event::Key(key) if !self.key(key)? => return Ok(()),
-                Event::Mouse(mouse) => self.mouse(mouse),
+            let event = event::read()?;
+            if self.at_search()
+                && let Some(lang) = self.language_bar.requested(&event, self.dict.language)
+            {
+                return Ok(Some(lang));
+            }
+            if matches!(event, Event::Key(_) | Event::Paste(_)) {
+                self.switch_error = None;
+            }
+            match event {
+                Event::Key(key) if !self.key(key)? => return Ok(None),
+                Event::Mouse(mouse) => self.mouse(mouse)?,
                 Event::Paste(text) => {
                     if let Some(study) = &mut self.study {
                         study.paste(&text);
@@ -764,14 +806,14 @@ impl<'a> Browser<'a> {
                             editor.paste(&text);
                         }
                     } else if let Some(view) = &mut self.passage {
-                        view.paste(self.dict, &text)?;
+                        view.paste(&self.dict, &text)?;
                     } else if self.by_meaning {
                         self.meanings.paste(&text);
                     } else if self.dict.language == dfine::Language::Spanish
                         && self.input.text.is_empty()
                         && text.unicode_words().nth(1).is_some()
                     {
-                        self.passage = Some(passage::Passage::new(self.dict, &text)?);
+                        self.passage = Some(passage::Passage::new(&self.dict, &text)?);
                     } else {
                         self.input.paste(&text);
                         self.search()?;
@@ -785,7 +827,11 @@ impl<'a> Browser<'a> {
 
 fn draw_input(frame: &mut Frame, area: Rect, name: &str, field: &Input) {
     let border = Block::default()
-        .borders(Borders::BOTTOM)
+        .borders(if area.height > 1 {
+            Borders::BOTTOM
+        } else {
+            Borders::NONE
+        })
         .border_style(Style::new().dim());
     let [label, input] =
         Layout::horizontal([Constraint::Length(8), Constraint::Min(1)]).areas(border.inner(area));
@@ -813,17 +859,70 @@ fn draw_controls(frame: &mut Frame, area: Rect, actions: &[(&str, &str)]) {
 }
 
 pub fn run(
-    dict: &Dictionary,
-    path: &Path,
+    path: Option<PathBuf>,
+    language: Option<Language>,
     initial: Option<&str>,
     by_meaning: bool,
     line: bool,
 ) -> Result<()> {
-    let mut app = Browser::new(dict, path, if line { None } else { initial }, by_meaning)?;
-    if line {
-        app.passage = Some(passage::Passage::new(dict, initial.unwrap_or(""))?);
+    let (packs, first) = languages::Packs::new(path, language)?;
+    terminal_session(|terminal| {
+        let mut target = first;
+        let mut current: Option<Browser> = None;
+        let mut mouse_enabled = false;
+        loop {
+            let active = current.as_ref().map(|app| app.dict.language);
+            match languages::choose(terminal, &packs, target, active, &mut mouse_enabled)? {
+                languages::Choice::Quit => return Ok(()),
+                languages::Choice::Back => {}
+                languages::Choice::Open(dict, path) => {
+                    let lang = dict.language;
+                    let mut next = Browser::new(dict, &path);
+                    let ready = if let Some(previous) = &current {
+                        next.switch_from(previous)
+                    } else {
+                        next.start(initial, by_meaning, line)
+                    };
+                    match ready {
+                        Ok(()) => {
+                            if (active.is_some() || lang != first)
+                                && let Err(error) = crate::storage::remember_language(lang)
+                            {
+                                next.switch_error =
+                                    Some(format!("Could not remember language · {error:#}"));
+                            }
+                            current = Some(next);
+                        }
+                        Err(error) => {
+                            let Some(app) = &mut current else {
+                                return Err(error);
+                            };
+                            app.switch_error = Some(format!("{error:#}"));
+                        }
+                    }
+                }
+            }
+            let Some(app) = &mut current else {
+                return Ok(());
+            };
+            let Some(selected) = app.event_loop(terminal, &mut mouse_enabled)? else {
+                return Ok(());
+            };
+            target = selected;
+        }
+    })
+}
+
+fn capture_mouse(on: bool, enabled: &mut bool) -> Result<()> {
+    if on != *enabled {
+        if on {
+            crossterm::execute!(io::stdout(), EnableMouseCapture)?;
+        } else {
+            crossterm::execute!(io::stdout(), DisableMouseCapture)?;
+        }
+        *enabled = on;
     }
-    terminal_session(|terminal| app.event_loop(terminal))
+    Ok(())
 }
 
 fn terminal_session(run: impl FnOnce(&mut DefaultTerminal) -> Result<()>) -> Result<()> {

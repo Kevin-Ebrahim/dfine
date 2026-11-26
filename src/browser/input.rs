@@ -11,7 +11,7 @@ pub(super) fn plain_text(text: &str) -> String {
         .collect()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Input {
     pub text: String,
     cursor: usize,

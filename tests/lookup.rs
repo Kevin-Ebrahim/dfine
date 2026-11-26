@@ -488,6 +488,7 @@ fn spanish_install_coexists_with_an_older_english_pack_and_rejects_a_mixup() {
     assert!(
         String::from_utf8_lossy(&wrong.stderr).contains("expected a Spanish pack, found English")
     );
+    fs::write(data.join("dfine/tui-language"), "es\n").unwrap();
     assert!(text(run(&["bank"])).contains("watercourse"));
     assert!(text(run(&["--lang", "es", "riendas"])).contains("reins"));
 }

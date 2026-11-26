@@ -11,8 +11,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListState, Paragraph, Wrap};
 
+use super::draw_controls;
 use super::input::Input;
-use super::{draw_controls, draw_input};
 
 enum Reply {
     Indexing,
@@ -22,7 +22,7 @@ type Request = (String, Sender<Reply>);
 
 pub(super) struct Meanings {
     path: PathBuf,
-    input: Input,
+    pub(super) input: Input,
     hits: Vec<Meaning>,
     selection: ListState,
     worker: Option<Sender<Request>>,
@@ -46,11 +46,13 @@ impl Meanings {
     pub fn seed(&mut self, text: &str) {
         if self.input.text.is_empty() && !text.trim().is_empty() {
             self.input.paste(text);
+        }
+        if self.hits.is_empty() && self.status.is_empty() {
             self.submit();
         }
     }
 
-    fn submit(&mut self) {
+    pub(super) fn submit(&mut self) {
         if self.input.text.trim().is_empty() || self.reply.is_some() {
             return;
         }
@@ -151,10 +153,7 @@ impl Meanings {
         None
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, content: Rect, footer: Rect) {
-        let [input, body] =
-            Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(content);
-        draw_input(frame, input, "Meaning", &self.input);
+    pub fn draw(&mut self, frame: &mut Frame, body: Rect, footer: Rect) {
         if !self.status.is_empty() {
             frame.render_widget(
                 Paragraph::new(self.status.as_str()).wrap(Wrap { trim: false }),

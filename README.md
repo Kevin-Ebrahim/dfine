@@ -28,6 +28,8 @@ target/release/dfine -d target/sample.sqlite3
 
 Type to search and use **↑/↓** to preview a headword. **Enter** opens the full entry. Scroll with **↑/↓** or **j/k**, or page with **PgUp/PgDn**. An entry such as *went* offers **Enter → go** to follow its base word. **Tab** cycles through additional links. **Esc** returns to the previous reading position or search selection. **q** quits the reader and **Esc** quits search.
 
+Press **Alt+L** in word or meaning search, or click **English** or **Spanish** in the search bar. Your query stays in place and the results switch languages. The browser remembers the language you select. Shell lookups such as `dfine bank` default to English.
+
 Click **Listen** or press **p** to hear a word offline. For a word with multiple readings, such as `dfine -i bass`, the reader shows the IPA beside the meanings. Click a reading or press its number to hear it. You can also choose with the arrows and play or stop with **Enter**. **Esc** returns to the entry.
 
 The bundled US English voice approximates supported IPA sounds. A single reading without usable IPA falls back to the spelling. In the comparison view, unsupported transcriptions are marked unavailable when selected. From the shell, `dfine --say bass` reads the spelling and `dfine --say --ipa '/bæs/' bass` speaks the specified reading. Both work without a pack.
@@ -38,11 +40,11 @@ Exact spelling takes priority, so `Polish` and `polish` open different entries. 
 
 ## Read Spanish
 
+Open `dfine` and click **Spanish** or press **Alt+L**. If the pack is missing, the browser shows its source and size. Press **Enter** to install it or **Esc** to return to your search.
+
 ```sh
-dfine --lang es --install
 dfine --lang es riendas
 dfine --lang es --line 'Llegaron a caballo.'
-dfine --lang es
 ```
 
 *Riendas* shows “reins” and links to *rienda*. The line above gives two readings, *llegaron* (“they arrived”, from *llegar*) and *a caballo* (“on horseback”). A line shows the first dictionary meaning for each word or recognised expression. Open an entry for other senses and usage labels, such as the polite Mexican use of *¿Mande?*. If you type `senor`, dfine can restore the missing mark and find *señor*. Exact spellings take precedence, so *si* (“if”) and *sí* (“yes”) have separate entries.
@@ -80,7 +82,7 @@ dfine --info
 dfine bank
 ```
 
-Bare `dfine --install` offers to install `english.sqlite3.gz` or `english.sqlite3` from beside the executable. Otherwise it checks for the GitHub release asset `dictionary-v1/english.sqlite3.gz`. To use a separately hosted pack, pass its HTTP or HTTPS URL to `--install`. The installer shows the size when available and asks before downloading. A local file given explicitly installs immediately.
+Bare `dfine --install` offers to install `english.sqlite3.gz` or `english.sqlite3` from beside the executable. Otherwise it checks for the GitHub release asset `dictionary-v1/english.sqlite3.gz`. If the asset is missing, it offers to download Kaikki’s English extract and build the pack locally. To use a separately hosted pack, pass its HTTP or HTTPS URL to `--install`. The installer shows the size when available and asks before downloading. A local file given explicitly installs immediately. [Kaikki’s English dictionary](https://kaikki.org/dictionary/English/index.html)
 
 The installer checks the new pack before replacing the current one. It stores the dictionary in `$XDG_DATA_HOME/dfine/english.sqlite3` (normally `~/.local/share/dfine/english.sqlite3`). For a portable installation, place `english.sqlite3` next to the executable. To select a different pack, use `--dictionary PATH` or set `DFINE_DICTIONARY`. The command-line option takes priority.
 

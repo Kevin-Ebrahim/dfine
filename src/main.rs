@@ -124,10 +124,18 @@ fn run(args: Args) -> Result<ExitCode> {
             io::stdin().is_terminal() && io::stdout().is_terminal(),
             "the browser needs an interactive terminal; use dfine WORD for plain text"
         );
+        browser::run(
+            args.dictionary,
+            args.lang,
+            (!args.word.is_empty()).then_some(term.trim()),
+            args.reverse,
+            args.line,
+        )?;
+        return Ok(ExitCode::SUCCESS);
     }
     let path = storage::locate(args.dictionary, lang)?;
     let dict = Dictionary::open_for(&path, lang)?;
-    if args.line && !interactive {
+    if args.line {
         let mut out = io::BufWriter::new(io::stdout().lock());
         for term in dict.passage(&term)? {
             let gloss = if let Some(word) = term.word {
@@ -151,7 +159,7 @@ fn run(args: Args) -> Result<ExitCode> {
         out.flush()?;
         return Ok(ExitCode::SUCCESS);
     }
-    if args.reverse && !interactive {
+    if args.reverse {
         let index = dfine::ReverseLookup::open(&path, || eprintln!("Indexing definitions…"))?;
         let hits = index.search(&term, 12)?;
         if hits.is_empty() {
@@ -179,14 +187,6 @@ fn run(args: Args) -> Result<ExitCode> {
             path.display(),
             ATTRIBUTION,
             DATA_LICENSE
-        )?;
-    } else if interactive {
-        browser::run(
-            &dict,
-            &path,
-            (!args.word.is_empty()).then_some(term.trim()),
-            args.reverse,
-            args.line,
         )?;
     } else if let Some(word) = dict.exact(&term)? {
         let entry = dict.entry(&word)?;

@@ -1,10 +1,11 @@
+use std::borrow::Cow;
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use dfine::{Dictionary, Language, import};
 use flate2::bufread::MultiGzDecoder;
 use tempfile::NamedTempFile;
@@ -12,6 +13,8 @@ use tempfile::NamedTempFile;
 const PACK_URL: &str =
     "https://github.com/Kevin-Ebrahim/dfine/releases/download/dictionary-v1/english.sqlite3.gz";
 
+const ENGLISH_SOURCE: &str =
+    "https://kaikki.org/dictionary/English/kaikki.org-dictionary-English.jsonl.gz";
 const SPANISH_SOURCE: &str =
     "https://kaikki.org/dictionary/Spanish/kaikki.org-dictionary-Spanish.jsonl.gz";
 
@@ -27,94 +30,170 @@ fn installed_path(lang: Language) -> Option<PathBuf> {
     data_dir().map(|p| p.join(lang.pack()))
 }
 
-pub fn locate(explicit: Option<PathBuf>, lang: Language) -> Result<PathBuf> {
-    if let Some(path) = explicit.or_else(|| env::var_os("DFINE_DICTIONARY").map(PathBuf::from)) {
-        return Ok(path);
-    }
+pub fn dictionary_override(explicit: Option<PathBuf>) -> Option<PathBuf> {
+    explicit.or_else(|| env::var_os("DFINE_DICTIONARY").map(PathBuf::from))
+}
+
+pub fn available(lang: Language) -> Result<Option<PathBuf>> {
     if let Some(path) = installed_path(lang)
         && path.try_exists()?
     {
-        return Ok(path);
+        return Ok(Some(path));
     }
     let portable = env::current_exe()?.with_file_name(lang.pack());
-    if portable.try_exists()? {
-        return Ok(portable);
+    Ok(portable.try_exists()?.then_some(portable))
+}
+
+pub fn locate(explicit: Option<PathBuf>, lang: Language) -> Result<PathBuf> {
+    if let Some(path) = dictionary_override(explicit) {
+        return Ok(path);
     }
-    bail!(
-        "no {} dictionary installed. Run dfine --lang {} --install",
-        lang.name(),
-        lang.code()
-    )
+    available(lang)?.with_context(|| {
+        format!(
+            "no {} dictionary installed. Run dfine --lang {} --install",
+            lang.name(),
+            lang.code()
+        )
+    })
+}
+
+pub fn tui_language() -> Option<Language> {
+    let code = fs::read_to_string(data_dir()?.join("tui-language")).ok()?;
+    Language::ALL
+        .into_iter()
+        .find(|lang| lang.code() == code.trim())
+}
+
+pub fn remember_language(lang: Language) -> Result<()> {
+    let dir = data_dir().context("cannot locate the user data directory")?;
+    fs::create_dir_all(&dir)?;
+    let mut tmp = NamedTempFile::new_in(&dir)?;
+    writeln!(tmp, "{}", lang.code())?;
+    tmp.persist(dir.join("tui-language"))?;
+    Ok(())
+}
+
+enum Source {
+    Local(PathBuf),
+    Remote(ureq::Agent, String),
+}
+
+pub struct PackOffer {
+    source: Source,
+    bytes: Option<u64>,
+    lang: Language,
+}
+
+impl PackOffer {
+    pub fn prepare(lang: Language) -> Result<Self> {
+        let exe = env::current_exe()?;
+        for filename in [format!("{}.gz", lang.pack()), lang.pack().into()] {
+            let pack = exe.with_file_name(filename);
+            if pack.try_exists()? {
+                return Ok(Self {
+                    bytes: Some(fs::metadata(&pack)?.len()),
+                    source: Source::Local(pack),
+                    lang,
+                });
+            }
+        }
+        if lang == Language::Spanish {
+            return Self::remote(lang, SPANISH_SOURCE);
+        }
+        match Self::remote(lang, PACK_URL) {
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<ureq::Error>(),
+                    Some(ureq::Error::StatusCode(404))
+                ) =>
+            {
+                Self::remote(lang, ENGLISH_SOURCE)
+            }
+            result => result,
+        }
+    }
+
+    fn remote(lang: Language, url: &str) -> Result<Self> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .build()
+            .into();
+        let bytes = match agent.head(url).header("Accept-Encoding", "identity").call() {
+            Ok(response) => content_length(response.headers())?,
+            Err(ureq::Error::StatusCode(405 | 501)) => None,
+            Err(err) => return Err(err).context("checking dictionary download"),
+        };
+        Ok(Self {
+            source: Source::Remote(agent, url.into()),
+            bytes,
+            lang,
+        })
+    }
+
+    pub fn location(&self) -> Cow<'_, str> {
+        match &self.source {
+            Source::Local(path) => path.to_string_lossy(),
+            Source::Remote(_, url) => url.as_str().into(),
+        }
+    }
+
+    pub fn action(&self) -> &'static str {
+        match self.source {
+            Source::Local(_) => "Install",
+            Source::Remote(..) => "Download",
+        }
+    }
+
+    pub fn size(&self) -> String {
+        match self.bytes {
+            Some(n) if n < 1024 * 1024 => format!("{n} bytes"),
+            Some(n) => format!("{:.1} MiB", n as f64 / (1024.0 * 1024.0)),
+            None => "size unavailable".to_owned(),
+        }
+    }
+
+    pub fn install(self, progress: impl FnMut(&str)) -> Result<PathBuf> {
+        match self.source {
+            Source::Local(path) => install_file(&path, self.lang),
+            Source::Remote(agent, url) => download(agent, &url, self.bytes, self.lang, progress),
+        }
+    }
 }
 
 pub fn install(source: Option<&Path>, lang: Language) -> Result<Option<PathBuf>> {
-    if let Some(source) = source {
-        if let Some(url) = source
+    let offer = match source {
+        Some(path) => match path
             .to_str()
             .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
         {
-            return download(url, lang);
-        }
-        return install_file(source, lang).map(Some);
-    }
-    let exe = env::current_exe()?;
-    for filename in [format!("{}.gz", lang.pack()), lang.pack().into()] {
-        let pack = exe.with_file_name(filename);
-        if pack.try_exists()? {
-            let size = fs::metadata(&pack)?.len();
-            if !confirm("Install", &pack.display().to_string(), Some(size))? {
-                return Ok(None);
-            }
-            return install_file(&pack, lang).map(Some);
-        }
-    }
-    download(
-        if lang == Language::Spanish {
-            SPANISH_SOURCE
-        } else {
-            PACK_URL
+            Some(url) => PackOffer::remote(lang, url)?,
+            None => return install_file(path, lang).map(Some),
         },
-        lang,
-    )
-}
-
-fn confirm(action: &str, source: &str, bytes: Option<u64>) -> Result<bool> {
-    let size = match bytes {
-        Some(n) if n < 1024 * 1024 => format!("{n} bytes"),
-        Some(n) => format!("{:.1} MiB", n as f64 / (1024.0 * 1024.0)),
-        None => "size unavailable".to_owned(),
+        None => PackOffer::prepare(lang)?,
     };
-    eprint!("{action} {source} ({size})? [y/N] ");
+    eprint!(
+        "{} {} ({})? [y/N] ",
+        offer.action(),
+        offer.location(),
+        offer.size()
+    );
     io::stderr().flush()?;
     let mut answer = String::new();
     io::stdin().read_line(&mut answer)?;
-    Ok(matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes"
-    ))
-}
-
-fn download(url: &str, lang: Language) -> Result<Option<PathBuf>> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_recv_response(Some(Duration::from_secs(30)))
-        .build()
-        .into();
-    let size = match agent.head(url).header("Accept-Encoding", "identity").call() {
-        Ok(response) => content_length(response.headers())?,
-        Err(ureq::Error::StatusCode(404)) if url == PACK_URL => bail!(
-            "no published English pack is available. Use dfine --install PATH with a local pack. Build instructions: https://github.com/Kevin-Ebrahim/dfine#build-a-full-pack"
-        ),
-        Err(ureq::Error::StatusCode(405 | 501)) => None,
-        Err(err) => {
-            return Err(err).with_context(|| format!(
-                "checking pack download. Install a local pack with dfine --lang {} --install PATH", lang.code()
-            ));
-        }
-    };
-    if !confirm("Download", url, size)? {
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
         return Ok(None);
     }
+    offer.install(|message| eprintln!("{message}")).map(Some)
+}
+
+fn download(
+    agent: ureq::Agent,
+    url: &str,
+    size: Option<u64>,
+    lang: Language,
+    mut progress: impl FnMut(&str),
+) -> Result<PathBuf> {
     let mut response = agent
         .get(url)
         .header("Accept-Encoding", "identity")
@@ -127,15 +206,15 @@ fn download(url: &str, lang: Language) -> Result<Option<PathBuf>> {
             "pack size changed before download; run the install again"
         );
     }
-    eprintln!("Downloading dictionary…");
+    progress("Downloading dictionary…");
     let expected = size.or(received_size);
-    if url == SPANISH_SOURCE {
+    if matches!(url, SPANISH_SOURCE | ENGLISH_SOURCE) {
         let modified = response
             .headers()
             .get("last-modified")
             .and_then(|v| v.to_str().ok())
             .map_or_else(
-                || "Kaikki Spanish export".to_owned(),
+                || format!("Kaikki {} export", lang.name()),
                 |v| format!("Kaikki export dated {v}"),
             );
         let mut source = NamedTempFile::new()?;
@@ -149,13 +228,12 @@ fn download(url: &str, lang: Language) -> Result<Option<PathBuf>> {
             "download size differs from the advertised size"
         );
         let destination = installed_path(lang).context("cannot locate the user data directory")?;
-        eprintln!("Building Spanish dictionary…");
+        progress(&format!("Building {} dictionary…", lang.name()));
         import::build(source.path(), &destination, &modified, lang)?;
-        return Ok(Some(destination));
+        return Ok(destination);
     }
     install_stream(response.body_mut().as_reader(), expected, lang)
         .context("installing downloaded pack")
-        .map(Some)
 }
 
 fn content_length(headers: &ureq::http::HeaderMap) -> Result<Option<u64>> {

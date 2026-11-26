@@ -29,6 +29,13 @@ pub enum Language {
 impl Language {
     pub const ALL: [Self; 2] = [Self::English, Self::Spanish];
 
+    pub fn other(self) -> Self {
+        match self {
+            Self::English => Self::Spanish,
+            Self::Spanish => Self::English,
+        }
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             Self::English => "en",
