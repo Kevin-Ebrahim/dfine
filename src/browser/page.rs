@@ -1,4 +1,4 @@
-use dfine::Entry;
+use dfine::{Entry, SensePosition};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -15,6 +15,8 @@ pub(super) struct Page {
     height: usize,
     rows: Vec<Line<'static>>,
     offset: usize,
+    starts: Vec<(usize, SensePosition)>,
+    target: Option<SensePosition>,
 }
 
 impl Page {
@@ -26,6 +28,8 @@ impl Page {
             height: 0,
             rows: Vec::new(),
             offset: 0,
+            starts: Vec::new(),
+            target: None,
         }
     }
 
@@ -33,13 +37,23 @@ impl Page {
         &self.entry.word
     }
 
+    pub fn focus(&mut self, position: SensePosition) {
+        self.target = Some(position);
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         if area.is_empty() {
             return;
         }
         if self.width != area.width {
-            self.rows = reflow(&self.entry, self.full, area.width);
+            self.starts.clear();
+            self.rows = reflow(&self.entry, self.full, area.width, &mut self.starts);
             self.width = area.width;
+        }
+        if let Some(target) = self.target.take()
+            && let Some(&(row, _)) = self.starts.iter().find(|(_, pos)| *pos == target)
+        {
+            self.offset = row.saturating_sub(1);
         }
         self.height = usize::from(area.height);
         self.offset = self.offset.min(self.rows.len().saturating_sub(self.height));
@@ -60,7 +74,12 @@ impl Page {
     }
 }
 
-fn reflow(entry: &Entry, full: bool, width: u16) -> Vec<Line<'static>> {
+fn reflow(
+    entry: &Entry,
+    full: bool,
+    width: u16,
+    starts: &mut Vec<(usize, SensePosition)>,
+) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
     for row in article::lines(entry, full) {
         match row {
@@ -80,7 +99,8 @@ fn reflow(entry: &Entry, full: bool, width: u16) -> Vec<Line<'static>> {
                     wrap(&mut rows, width, "", &row.to_string(), style);
                 }
             }
-            ArticleLine::Sense(number, sense) => {
+            ArticleLine::Sense(number, position, sense) => {
+                starts.push((rows.len(), position));
                 let prefix = if full {
                     format!("{number}. ")
                 } else {
@@ -176,7 +196,7 @@ mod tests {
             }],
         };
         let render = |full| {
-            reflow(&entry, full, 14)
+            reflow(&entry, full, 14, &mut Vec::new())
                 .iter()
                 .map(Line::to_string)
                 .collect::<Vec<_>>()

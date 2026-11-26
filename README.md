@@ -6,6 +6,7 @@ Look up an English word from your shell, or open a keyboard-driven dictionary to
 dfine bank                 # compact definition
 dfine --all bank | less    # every sense and available examples
 dfine on the fence         # phrases work with or without quotes
+dfine --reverse smell after rain   # find words by their definitions
 dfine -i went              # open an entry in the reader
 dfine --say serendipity    # hear a word without opening the reader
 dfine                      # interactive browser
@@ -13,7 +14,7 @@ dfine                      # interactive browser
 
 ## Try it from source
 
-Build with stable Rust and try the included 12-headword sample. Linux builds need `pkg-config` and the ALSA development files (`alsa-lib` on Arch, `libasound2-dev` on Debian or Ubuntu).
+Build with stable Rust and try the included 13-headword sample. Linux builds need `pkg-config` and the ALSA development files (`alsa-lib` on Arch, `libasound2-dev` on Debian or Ubuntu).
 
 ```sh
 cargo build --release --locked
@@ -25,6 +26,8 @@ target/release/dfine -d target/sample.sqlite3
 Type to search and use **↑/↓** to preview a headword. **Enter** opens the full entry. Scroll with **↑/↓** or **j/k**, or page with **PgUp/PgDn**. An entry such as *went* offers **Enter → go** to follow its base word. **Tab** cycles through additional links. **Esc** returns to the previous reading position or search selection. **q** quits the reader and **Esc** quits search.
 
 Click **Listen** or press **p** in the reader to hear the headword. Press it again to stop. The bundled US English voice speaks from the spelling and works offline. Words with several pronunciations can sound different from the IPA shown for a particular sense. The same voice works from the shell with `dfine --say WORD`, even without a pack.
+
+**Tab** in search switches between word and meaning lookup. In **Meaning**, type a description and press **Enter**. Choose a result with **↑/↓** and press **Enter** to read the matching sense. The first meaning lookup builds an offline index under `$XDG_CACHE_HOME/dfine` (normally `~/.cache/dfine`). It searches individual definitions using word stems and a small set of common synonyms. Replacing the pack builds a fresh index on the next meaning lookup.
 
 Exact spelling takes priority, so `Polish` and `polish` open different entries. A compact entry shows up to two senses for each of the first three parts of speech. Pronunciations appear beside the meanings they apply to. Suggestions prefer standard spellings and can recover some two-letter mistakes in longer words. With `-i`, an unknown word opens the search results so you can edit it or choose a suggestion.
 

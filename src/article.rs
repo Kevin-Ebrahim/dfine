@@ -1,12 +1,12 @@
 use std::fmt::{self, Display};
 
-use dfine::{Entry, Section, Sense};
+use dfine::{Entry, Section, Sense, SensePosition};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 pub enum ArticleLine<'a> {
     Word(&'a str, Option<&'a str>),
     Part(&'a str, Option<&'a str>),
-    Sense(usize, &'a Sense),
+    Sense(usize, SensePosition, &'a Sense),
     Example(usize, &'a str),
     More(usize),
     Source(String),
@@ -23,7 +23,7 @@ impl Display for ArticleLine<'_> {
                 }
                 Ok(())
             }
-            Self::Sense(number, sense) => {
+            Self::Sense(number, _, sense) => {
                 write!(f, "  {number}. ")?;
                 if !sense.labels.is_empty() {
                     write!(f, "({}) ", sense.labels.join(", "))?;
@@ -43,12 +43,12 @@ impl Display for ArticleLine<'_> {
 }
 
 pub fn lines(entry: &Entry, full: bool) -> Vec<ArticleLine<'_>> {
-    let mut groups: Vec<Vec<&Section>> = Vec::new();
-    for section in &entry.sections {
-        if let Some(group) = groups.iter_mut().find(|g| g[0].part == section.part) {
-            group.push(section);
+    let mut groups: Vec<Vec<(usize, &Section)>> = Vec::new();
+    for (index, section) in entry.sections.iter().enumerate() {
+        if let Some(group) = groups.iter_mut().find(|g| g[0].1.part == section.part) {
+            group.push((index, section));
         } else {
-            groups.push(vec![section]);
+            groups.push(vec![(index, section)]);
         }
     }
     let common_ipa = entry
@@ -68,11 +68,11 @@ pub fn lines(entry: &Entry, full: bool) -> Vec<ArticleLine<'_>> {
     for group in groups.iter().take(if full { groups.len() } else { 3 }) {
         let alternate = group
             .iter()
-            .position(|s| s.ipa.is_some() && s.ipa != group[0].ipa)
+            .position(|(_, s)| s.ipa.is_some() && s.ipa != group[0].1.ipa)
             .unwrap_or(1);
         let mut last_heading = None;
         let mut number = 0;
-        for (i, section) in group.iter().enumerate() {
+        for (i, &(section_index, section)) in group.iter().enumerate() {
             let ipa = section.ipa.as_deref().filter(|_| common_ipa.is_none());
             for (j, sense) in section.senses.iter().enumerate() {
                 number += 1;
@@ -89,7 +89,14 @@ pub fn lines(entry: &Entry, full: bool) -> Vec<ArticleLine<'_>> {
                     out.push(ArticleLine::Part(&section.part, ipa));
                     last_heading = Some(ipa);
                 }
-                out.push(ArticleLine::Sense(number, sense));
+                out.push(ArticleLine::Sense(
+                    number,
+                    SensePosition {
+                        section: section_index,
+                        sense: j,
+                    },
+                    sense,
+                ));
                 if full && let Some(example) = &sense.example {
                     out.push(ArticleLine::Example(number, example));
                 }

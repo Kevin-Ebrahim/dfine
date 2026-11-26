@@ -1,7 +1,10 @@
 mod input;
+mod meanings;
 mod page;
 
 use std::io;
+use std::path::Path;
+use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{
@@ -88,10 +91,17 @@ struct Browser<'a> {
     preview: Option<page::Page>,
     readers: Vec<Reader>,
     listen_button: Rect,
+    meanings: meanings::Meanings,
+    by_meaning: bool,
 }
 
 impl<'a> Browser<'a> {
-    fn new(dict: &'a Dictionary, initial: Option<&str>) -> Result<Self> {
+    fn new(
+        dict: &'a Dictionary,
+        path: &Path,
+        initial: Option<&str>,
+        by_meaning: bool,
+    ) -> Result<Self> {
         let mut app = Self {
             dict,
             input: Input::default(),
@@ -101,13 +111,18 @@ impl<'a> Browser<'a> {
             suggestions: false,
             preview: None,
             readers: Vec::new(),
+            meanings: meanings::Meanings::new(path),
+            by_meaning,
             listen_button: Rect::default(),
         };
-        if let Some(term) = initial {
+        if by_meaning {
+            app.meanings.seed(initial.unwrap_or_default());
+        } else if let Some(term) = initial {
             app.input.paste(term);
         }
         app.search()?;
-        if initial.is_some()
+        if !by_meaning
+            && initial.is_some()
             && let Some(word) = dict.exact(&app.input.text)?
         {
             app.open(&word)?;
@@ -226,6 +241,22 @@ impl<'a> Browser<'a> {
                 KeyCode::End => reader.page.scroll(isize::MAX),
                 _ => {}
             }
+        } else if key.code == KeyCode::Tab {
+            self.by_meaning = !self.by_meaning;
+            if self.by_meaning {
+                self.meanings.seed(&self.input.text);
+            }
+        } else if self.by_meaning {
+            if key.code == KeyCode::Esc {
+                self.by_meaning = false;
+            } else if let Some(hit) = self.meanings.key(key) {
+                let position = hit.position;
+                let word = hit.word.word.clone();
+                if let Some(word) = self.dict.exact(&word)? {
+                    self.open(&word)?;
+                    self.readers.last_mut().unwrap().page.focus(position);
+                }
+            }
         } else {
             match key.code {
                 KeyCode::Esc => return Ok(false),
@@ -281,9 +312,14 @@ impl<'a> Browser<'a> {
             return;
         }
 
+        if self.by_meaning {
+            self.meanings.draw(frame, content, footer);
+            return;
+        }
+
         let [search, body] =
             Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(content);
-        self.draw_input(frame, search);
+        draw_input(frame, search, "Search", &self.input);
         if area.width >= 66 {
             let [list, entry] = Layout::horizontal([
                 Constraint::Length((area.width / 3).clamp(20, 32)),
@@ -304,27 +340,16 @@ impl<'a> Browser<'a> {
             self.draw_list(frame, body);
         }
         let help: &[(&str, &str)] = if self.matches.is_empty() {
-            &[("Esc", "quit")]
+            &[("Tab", "meaning"), ("Esc", "quit")]
         } else {
-            &[("↑↓", "select"), ("Enter", "read"), ("Esc", "quit")]
+            &[
+                ("↑↓", "select"),
+                ("Enter", "read"),
+                ("Tab", "meaning"),
+                ("Esc", "quit"),
+            ]
         };
         draw_controls(frame, footer, help);
-    }
-
-    fn draw_input(&self, frame: &mut Frame, area: Rect) {
-        let border = Block::default()
-            .borders(Borders::BOTTOM)
-            .border_style(Style::new().dim());
-        let [label, input] = Layout::horizontal([Constraint::Length(8), Constraint::Min(1)])
-            .areas(border.inner(area));
-        frame.render_widget(border, area);
-        frame.render_widget(Line::styled("Search", Style::new().bold().cyan()), label);
-        if input.is_empty() {
-            return;
-        }
-        let (visible, column) = self.input.visible(input.width);
-        frame.render_widget(Line::raw(visible), input);
-        frame.set_cursor_position(Position::new(input.x + column, input.y));
     }
 
     fn draw_list(&mut self, frame: &mut Frame, mut rows: Rect) {
@@ -372,6 +397,11 @@ impl<'a> Browser<'a> {
                 .readers
                 .last_mut()
                 .and_then(|reader| reader.playback.refresh());
+            let timeout = if self.by_meaning && !reading && self.meanings.refresh() {
+                Some(Duration::from_millis(80))
+            } else {
+                timeout
+            };
             terminal.draw(|frame| self.draw(frame))?;
             if let Some(timeout) = timeout
                 && !event::poll(timeout)?
@@ -382,13 +412,33 @@ impl<'a> Browser<'a> {
                 Event::Key(key) if !self.key(key)? => return Ok(()),
                 Event::Mouse(mouse) => self.mouse(mouse),
                 Event::Paste(text) if self.readers.is_empty() => {
-                    self.input.paste(&text);
-                    self.search()?;
+                    if self.by_meaning {
+                        self.meanings.paste(&text);
+                    } else {
+                        self.input.paste(&text);
+                        self.search()?;
+                    }
                 }
                 _ => {}
             }
         }
     }
+}
+
+fn draw_input(frame: &mut Frame, area: Rect, name: &str, field: &Input) {
+    let border = Block::default()
+        .borders(Borders::BOTTOM)
+        .border_style(Style::new().dim());
+    let [label, input] =
+        Layout::horizontal([Constraint::Length(8), Constraint::Min(1)]).areas(border.inner(area));
+    frame.render_widget(border, area);
+    frame.render_widget(Line::styled(name, Style::new().bold().cyan()), label);
+    if input.is_empty() {
+        return;
+    }
+    let (visible, column) = field.visible(input.width);
+    frame.render_widget(Line::raw(visible), input);
+    frame.set_cursor_position(Position::new(input.x + column, input.y));
 }
 
 fn draw_controls(frame: &mut Frame, area: Rect, actions: &[(&str, &str)]) {
@@ -404,8 +454,8 @@ fn draw_controls(frame: &mut Frame, area: Rect, actions: &[(&str, &str)]) {
     frame.render_widget(line, area);
 }
 
-pub fn run(dict: &Dictionary, initial: Option<&str>) -> Result<()> {
-    let mut app = Browser::new(dict, initial)?;
+pub fn run(dict: &Dictionary, path: &Path, initial: Option<&str>, by_meaning: bool) -> Result<()> {
+    let mut app = Browser::new(dict, path, initial, by_meaning)?;
     let result = (|| {
         let mut terminal = ratatui::try_init()?;
         crossterm::execute!(io::stdout(), EnableBracketedPaste)?;

@@ -1,6 +1,6 @@
 mod dictionary;
 
-pub use dictionary::{Dictionary, Headword};
+pub use dictionary::{Dictionary, Headword, Meaning, ReverseLookup};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
@@ -20,6 +20,12 @@ pub fn lookup_key(word: &str) -> String {
         .to_lowercase()
         .nfc()
         .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SensePosition {
+    pub section: usize,
+    pub sense: usize,
 }
 
 pub struct Entry {

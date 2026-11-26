@@ -1,3 +1,6 @@
+mod reverse;
+pub use reverse::{Meaning, ReverseLookup};
+
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 

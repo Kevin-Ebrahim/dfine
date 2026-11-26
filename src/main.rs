@@ -30,6 +30,9 @@ struct Args {
     /// Speak a word or phrase aloud with the bundled English voice.
     #[arg(long, requires = "word", conflicts_with_all = ["all", "interactive", "info", "install"])]
     say: bool,
+    /// Find words by describing their meaning.
+    #[arg(short, long, conflicts_with_all = ["all", "say", "info", "install"])]
+    reverse: bool,
     /// Read this SQLite dictionary.
     #[arg(short, long, value_name = "PATH", conflicts_with = "install")]
     dictionary: Option<PathBuf>,
@@ -66,6 +69,20 @@ fn run(args: Args) -> Result<ExitCode> {
         );
     }
     let path = storage::locate(args.dictionary)?;
+    if args.reverse && !interactive {
+        let index = dfine::ReverseLookup::open(&path, || eprintln!("Indexing definitions…"))?;
+        let hits = index.search(&term, 12)?;
+        if hits.is_empty() {
+            eprintln!("No matching definitions for {term:?}.");
+            return Ok(ExitCode::from(1));
+        }
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for hit in hits {
+            writeln!(out, "{} ({})  {}", hit.word.word, hit.part, hit.gloss)?;
+        }
+        out.flush()?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let dict = Dictionary::open(&path)?;
     if args.info {
         writeln!(
@@ -78,7 +95,12 @@ fn run(args: Args) -> Result<ExitCode> {
             DATA_LICENSE
         )?;
     } else if interactive {
-        browser::run(&dict, (!args.word.is_empty()).then_some(term.trim()))?;
+        browser::run(
+            &dict,
+            &path,
+            (!args.word.is_empty()).then_some(term.trim()),
+            args.reverse,
+        )?;
     } else if let Some(word) = dict.exact(&term)? {
         let entry = dict.entry(&word)?;
         let stdout = io::stdout();

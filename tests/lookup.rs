@@ -243,7 +243,7 @@ fn clean_install_and_failed_update() {
             .status
             .success()
     );
-    assert!(text(command().arg("--info").output().unwrap()).contains("12 headwords"));
+    assert!(text(command().arg("--info").output().unwrap()).contains("13 headwords"));
     let bad_pack = tmp.path().join("truncated.gz");
     fs::write(&bad_pack, &fs::read(gzip).unwrap()[..20]).unwrap();
     assert!(
@@ -325,4 +325,26 @@ fn download_shows_size_and_waits_for_consent_before_get() {
     );
     assert!(text(cli(&data.join("dfine").join(PACK_FILENAME), &["bank"])).contains("watercourse"));
     server.join().unwrap();
+}
+
+#[test]
+fn reverse_lookup_matches_one_definition_and_tracks_pack_replacement() {
+    let tmp = tempdir().unwrap();
+    let pack = sample(tmp.path());
+    let reverse = |clue: &str| {
+        Command::new(env!("CARGO_BIN_EXE_dfine"))
+            .args(["--dictionary", pack.to_str().unwrap(), "--reverse", clue])
+            .env("XDG_CACHE_HOME", tmp.path().join("cache"))
+            .output()
+            .unwrap()
+    };
+    let first = reverse("smell after rain");
+    assert!(text(first).starts_with("petrichor (noun)"));
+    assert!(text(reverse("fortunate discoveries")).contains("serendipity"));
+    assert_eq!(reverse("smell zebra").status.code(), Some(1));
+    assert_eq!(reverse("() OR \"*").status.code(), Some(1));
+    let extract = tmp.path().join("replacement.jsonl");
+    fs::write(&extract, r#"{"word":"replacement","lang_code":"en","pos":"noun","senses":[{"glosses":["An odor after the rain."]}]}"#).unwrap();
+    assert!(build(&extract, &pack).status.success());
+    assert!(text(reverse("smell after rain")).starts_with("replacement (noun)"));
 }
