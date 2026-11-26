@@ -12,12 +12,16 @@ use tempfile::NamedTempFile;
 const PACK_URL: &str =
     "https://github.com/Kevin-Ebrahim/dfine/releases/download/dictionary-v1/english.sqlite3.gz";
 
-fn installed_path() -> Option<PathBuf> {
+pub fn data_dir() -> Option<PathBuf> {
     let data = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::home_dir().map(|p| p.join(".local/share")))?;
-    Some(data.join("dfine").join(PACK_FILENAME))
+    Some(data.join("dfine"))
+}
+
+fn installed_path() -> Option<PathBuf> {
+    data_dir().map(|p| p.join(PACK_FILENAME))
 }
 
 pub fn locate(explicit: Option<PathBuf>) -> Result<PathBuf> {

@@ -9,6 +9,8 @@ dfine on the fence         # phrases work with or without quotes
 dfine --reverse smell after rain   # find words by their definitions
 dfine -i went              # open an entry in the reader
 dfine --say serendipity    # hear a word without opening the reader
+dfine --saved              # browse saved senses
+dfine --quiz               # guess the words from their definitions
 dfine                      # interactive browser
 ```
 
@@ -32,6 +34,14 @@ The bundled US English voice approximates supported IPA sounds. A single reading
 **Tab** in search switches between word and meaning lookup. In **Meaning**, type a description and press **Enter**. Choose a result with **↑/↓** and press **Enter** to read the matching sense. The first meaning lookup builds an offline index under `$XDG_CACHE_HOME/dfine` (normally `~/.cache/dfine`). It searches individual definitions using word stems and a small set of common synonyms. Replacing the pack builds a fresh index on the next meaning lookup.
 
 Exact spelling takes priority, so `Polish` and `polish` open different entries. A compact entry shows up to two senses for each of the first three parts of speech. Pronunciations appear beside the meanings they apply to. Suggestions prefer standard spellings and can recover some two-letter mistakes in longer words. With `-i`, an unknown word opens the search results so you can edit it or choose a suggestion.
+
+## Save a sense and quiz yourself
+
+Press **s** in an entry, choose the definition with **↑/↓**, and press **Enter** to save it. The preview includes its example when one is available. Bookmarks keep a copy of the word, part of speech, IPA, labels, definition and example in `$XDG_DATA_HOME/dfine/saved.sqlite3` (normally `~/.local/share/dfine/saved.sqlite3`). They remain readable after replacing or removing the dictionary pack.
+
+Press **b** in the reader, press **Ctrl+B** in search, or run `dfine --saved` to browse bookmarks. **Delete** removes the selected sense. Piping `dfine --saved` prints the saved entries as plain text.
+
+Press **Enter** in saved senses or run `dfine --quiz` to start a shuffled round. Type the headword and press **Enter** to check it, or **Tab** to reveal it. Answers ignore case and extra spaces. The answer screen shows the saved example, and the round ends with your score.
 
 ## Install a dictionary pack
 

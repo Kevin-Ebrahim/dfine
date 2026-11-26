@@ -1,4 +1,5 @@
 mod article;
+mod bookmarks;
 mod browser;
 mod speech;
 mod storage;
@@ -36,6 +37,12 @@ struct Args {
     /// Find words by describing their meaning.
     #[arg(short, long, conflicts_with_all = ["all", "say", "info", "install"])]
     reverse: bool,
+    /// Browse saved senses, or print them when piped.
+    #[arg(long, conflicts_with_all = ["word", "interactive", "quiz", "reverse", "info", "install"])]
+    saved: bool,
+    /// Quiz yourself on your saved senses.
+    #[arg(long, conflicts_with_all = ["word", "interactive", "reverse", "info", "install"])]
+    quiz: bool,
     /// Read this SQLite dictionary.
     #[arg(short, long, value_name = "PATH", conflicts_with = "install")]
     dictionary: Option<PathBuf>,
@@ -54,6 +61,26 @@ fn run(args: Args) -> Result<ExitCode> {
             return Ok(ExitCode::from(1));
         };
         writeln!(io::stdout().lock(), "Installed {}", path.display())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.saved || args.quiz {
+        let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+        if terminal {
+            browser::study::run(args.quiz)?;
+        } else {
+            ensure!(!args.quiz, "the quiz needs an interactive terminal");
+            let cards = bookmarks::Bookmarks::locate()?.list(false)?;
+            let mut out = io::BufWriter::new(io::stdout().lock());
+            for (i, card) in cards.iter().enumerate() {
+                if i > 0 {
+                    writeln!(out)?;
+                }
+                for line in article::lines(&card.entry(), true) {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            out.flush()?;
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let term = args.word.join(" ");

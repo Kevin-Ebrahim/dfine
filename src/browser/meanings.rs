@@ -119,6 +119,11 @@ impl Meanings {
         self.status.clear();
     }
 
+    pub fn pack_changed(&mut self) {
+        self.edited();
+        self.status = "The dictionary changed. Reopen dfine to read this result.".into();
+    }
+
     pub fn paste(&mut self, text: &str) {
         self.input.paste(text);
         self.edited();

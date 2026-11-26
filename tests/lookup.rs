@@ -360,3 +360,26 @@ fn reverse_lookup_matches_one_definition_and_tracks_pack_replacement() {
     assert!(build(&extract, &pack).status.success());
     assert!(text(reverse("smell after rain")).starts_with("replacement (noun)"));
 }
+
+#[test]
+fn saved_senses_can_be_read_without_installing_a_dictionary() {
+    let tmp = tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let command = |arg: &str| {
+        Command::new(env!("CARGO_BIN_EXE_dfine"))
+            .env("XDG_DATA_HOME", &data)
+            .env("DFINE_DICTIONARY", tmp.path().join("missing"))
+            .arg(arg)
+            .output()
+            .unwrap()
+    };
+    assert!(text(command("--saved")).is_empty());
+    assert!(!data.exists());
+    let quiz = command("--quiz");
+    assert_eq!(quiz.status.code(), Some(2));
+    assert!(
+        String::from_utf8(quiz.stderr)
+            .unwrap()
+            .contains("quiz needs an interactive terminal")
+    );
+}
