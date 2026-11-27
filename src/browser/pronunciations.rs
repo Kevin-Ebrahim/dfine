@@ -84,11 +84,12 @@ impl Pronunciations {
     pub fn new(entry: &Entry, current: SensePosition, audio: &Recordings) -> Self {
         let mut meanings: Vec<SensePosition> = Vec::new();
         let use_ipa = entry.language.is_english() || audio.has_recordings();
+        let in_pack = entry.has_dictionary_entry();
         for (section, part) in entry
             .sections
             .iter()
             .enumerate()
-            .filter(|(_, s)| !s.senses.is_empty())
+            .filter(|(_, s)| !s.senses.is_empty() && (!in_pack || s.personal.is_none()))
         {
             let existing = meanings
                 .iter_mut()

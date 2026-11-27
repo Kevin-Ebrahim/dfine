@@ -287,6 +287,7 @@ mod tests {
     use super::*;
     fn card(word: &str, gloss: &str) -> Card {
         Card {
+            personal: None,
             language: dfine::Language::English,
             word: word.into(),
             gloss: gloss.into(),

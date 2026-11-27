@@ -1,12 +1,12 @@
 use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use dfine::Language;
+use dfine::{DefinitionFields, Language, PersonalDefinition};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -16,34 +16,88 @@ use crate::bookmarks::{Bookmarks, Card, Note, NoteFields};
 pub(super) enum Outcome {
     Editing,
     Cancelled,
-    Saved(i64),
+    Saved(SavedItem),
 }
 
-const LABELS: [&str; 4] = ["Note", "Source", "Passage", "My sentence"];
+#[derive(Clone, Copy)]
+pub(super) enum SavedItem {
+    Note(i64),
+    Definition(i64),
+}
 
-pub(super) struct NoteEditor {
+enum Kind {
+    Note(Option<Card>),
+    Definition,
+}
+
+impl Kind {
+    fn labels(&self) -> &'static [&'static str] {
+        match self {
+            Self::Note(_) => &["Note", "Source", "Passage", "My sentence"],
+            Self::Definition => &[
+                "Definition",
+                "Part of speech",
+                "Example",
+                "Source",
+                "Passage",
+            ],
+        }
+    }
+}
+
+pub(super) struct Editor {
     language: Language,
-    word: String,
-    sense: Option<Card>,
+    pub word: String,
+    kind: Kind,
     original: Option<(i64, i64)>,
-    fields: [Input; 4],
+    fields: Vec<Input>,
     active: usize,
     width: usize,
     error: Option<String>,
 }
 
-impl NoteEditor {
+impl Editor {
     pub fn new(language: Language, word: &str, sense: Option<&Card>) -> Self {
+        Self::empty(language, word, Kind::Note(sense.cloned()))
+    }
+
+    fn empty(language: Language, word: &str, kind: Kind) -> Self {
         Self {
             language,
             word: word.into(),
-            sense: sense.cloned(),
+            fields: vec![Input::default(); kind.labels().len()],
+            kind,
             original: None,
-            fields: Default::default(),
             active: 0,
             width: 1,
             error: None,
         }
+    }
+
+    pub fn definition(language: Language, word: &str, passage: Option<&str>) -> Self {
+        let mut editor = Self::empty(language, word, Kind::Definition);
+        if let Some(line) = passage {
+            editor.fields[4].insert(line);
+        }
+        editor
+    }
+
+    pub fn edit_definition(language: Language, definition: &PersonalDefinition) -> Self {
+        let mut editor = Self::definition(language, &definition.word, None);
+        editor.original = Some((definition.id, definition.revision));
+        let d = &definition.fields;
+        for (input, text) in editor
+            .fields
+            .iter_mut()
+            .zip([&d.gloss, &d.part, &d.example, &d.source, &d.passage])
+        {
+            input.insert(text);
+        }
+        editor
+    }
+
+    pub fn is_definition(&self) -> bool {
+        matches!(self.kind, Kind::Definition)
     }
 
     pub fn edit(language: Language, word: &str, note: &Note) -> Self {
@@ -67,8 +121,44 @@ impl NoteEditor {
 
     pub fn paste(&mut self, text: &str) {
         self.error = None;
-        let plain = super::input::plain_text(text);
-        self.fields[self.active].insert(&plain);
+        if self.is_definition() && self.active == 1 {
+            self.fields[self.active].paste(text);
+        } else {
+            self.fields[self.active].insert(&super::input::plain_text(text));
+        }
+    }
+
+    fn save(&self) -> anyhow::Result<SavedItem> {
+        let store = Bookmarks::locate(self.language)?;
+        let value = |i: usize| self.fields[i].text.trim().to_owned();
+        match &self.kind {
+            Kind::Note(sense) => store
+                .save_note(
+                    &self.word,
+                    sense.as_ref(),
+                    self.original,
+                    &NoteFields {
+                        body: value(0),
+                        source: value(1),
+                        passage: value(2),
+                        sentence: value(3),
+                    },
+                )
+                .map(SavedItem::Note),
+            Kind::Definition => store
+                .save_definition(
+                    &self.word,
+                    self.original,
+                    &DefinitionFields {
+                        gloss: value(0),
+                        part: value(1),
+                        example: value(2),
+                        source: value(3),
+                        passage: value(4),
+                    },
+                )
+                .map(SavedItem::Definition),
+        }
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Outcome {
@@ -76,25 +166,16 @@ impl NoteEditor {
         match key.code {
             KeyCode::Esc => return Outcome::Cancelled,
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let [body, source, passage, sentence] = self
-                    .fields
-                    .each_ref()
-                    .map(|field| field.text.trim().to_owned());
-                let fields = NoteFields {
-                    body,
-                    source,
-                    passage,
-                    sentence,
-                };
-                match Bookmarks::locate(self.language).and_then(|s| {
-                    s.save_note(&self.word, self.sense.as_ref(), self.original, &fields)
-                }) {
-                    Ok(id) => return Outcome::Saved(id),
+                match self.save() {
+                    Ok(item) => return Outcome::Saved(item),
                     Err(e) => self.error = Some(format!("{e:#}")),
                 }
             }
-            KeyCode::Tab => self.active = (self.active + 1) % LABELS.len(),
-            KeyCode::BackTab => self.active = (self.active + LABELS.len() - 1) % LABELS.len(),
+            KeyCode::Tab => self.active = (self.active + 1) % self.fields.len(),
+            KeyCode::BackTab => {
+                self.active = (self.active + self.fields.len() - 1) % self.fields.len()
+            }
+            KeyCode::Enter if self.is_definition() && self.active == 1 => self.active += 1,
             KeyCode::Enter => self.fields[self.active].insert("\n"),
             KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
                 move_caret(&mut self.fields[self.active], self.width, key.code);
@@ -106,11 +187,33 @@ impl NoteEditor {
         Outcome::Editing
     }
 
+    pub fn draw_popup(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        let bounds = area.centered(Constraint::Length(72), Constraint::Length(12));
+        let action = if self.original.is_some() {
+            "Edit definition"
+        } else {
+            "Add definition"
+        };
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().cyan())
+            .padding(Padding::horizontal(1))
+            .title(format!(" {action} · {} ", self.language.name()));
+        let [content, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)])
+            .areas(block.inner(bounds));
+        frame.buffer_mut().set_style(area, Style::new().dim());
+        frame.render_widget(Clear, bounds);
+        frame.render_widget(block, bounds);
+        self.draw(frame, content, footer);
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, content: Rect, footer: Rect) {
-        let scope_height = self
-            .sense
-            .as_ref()
-            .map_or(0, |_| if content.height >= 9 { 2 } else { 1 });
+        let sense = match &self.kind {
+            Kind::Note(sense) => sense.as_ref(),
+            Kind::Definition => None,
+        };
+        let scope_height = sense.map_or(0, |_| if content.height >= 9 { 2 } else { 1 });
         let [title, scope, tabs, body] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(scope_height),
@@ -118,19 +221,15 @@ impl NoteEditor {
             Constraint::Min(1),
         ])
         .areas(content);
-        let action = if self.original.is_some() {
-            "Edit note"
+        let heading = if self.is_definition() {
+            self.word.clone()
+        } else if self.original.is_some() {
+            format!("{} · Edit note", self.word)
         } else {
-            "Add note"
+            format!("{} · Add note", self.word)
         };
-        frame.render_widget(
-            Line::styled(
-                format!("{} · {action}", self.word),
-                Style::new().bold().cyan(),
-            ),
-            title,
-        );
-        if let Some(card) = &self.sense {
+        frame.render_widget(Line::styled(heading, Style::new().bold().cyan()), title);
+        if let Some(card) = sense {
             frame.render_widget(
                 Paragraph::new(format!("{} · {}", card.part, card.gloss))
                     .wrap(Wrap { trim: false }),
@@ -138,8 +237,10 @@ impl NoteEditor {
             );
         }
         let mut labels = Line::default();
-        for (i, label) in LABELS.iter().enumerate() {
-            if tabs.width < 40 && i != self.active {
+        let names = self.kind.labels();
+        let tab_width = names.iter().map(|s| s.width()).sum::<usize>() + 3 * (names.len() - 1);
+        for (i, label) in names.iter().enumerate() {
+            if usize::from(tabs.width) < tab_width && i != self.active {
                 continue;
             }
             if !labels.spans.is_empty() {
@@ -252,7 +353,7 @@ mod tests {
 
     #[test]
     fn cursor_can_move_between_wrapped_lines_and_edit_a_multiline_paste() {
-        let mut editor = NoteEditor::new(Language::English, "café", None);
+        let mut editor = Editor::new(Language::English, "café", None);
         editor.width = 4;
         editor.paste("café界\r\nend");
         editor.key(KeyCode::Home.into());

@@ -57,6 +57,38 @@ impl Page {
         self.focused = Some(position);
     }
 
+    pub fn focus_definition(&mut self, id: i64) {
+        if let Some(section) = self
+            .entry
+            .sections
+            .iter()
+            .position(|s| s.personal.as_ref().is_some_and(|p| p.id == id))
+        {
+            self.focus(SensePosition { section, sense: 0 });
+        }
+    }
+
+    pub fn replace(&mut self, entry: Entry) {
+        let current = self.visible_sense();
+        let personal = self
+            .entry
+            .sections
+            .get(current.section)
+            .and_then(|s| s.personal.as_ref())
+            .map(|p| p.id);
+        *self = Self::new(entry, self.full);
+        if let Some(id) = personal {
+            self.focus_definition(id);
+        } else if self
+            .entry
+            .sections
+            .get(current.section)
+            .is_some_and(|s| current.sense < s.senses.len())
+        {
+            self.focus(current);
+        }
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
         if area.is_empty() {
             return;
@@ -176,7 +208,10 @@ fn reflow(
                     Style::new().dim(),
                 );
             }
-            ArticleLine::Source(_) => {
+            ArticleLine::Personal(_) => {
+                wrap(&mut rows, width, "", &row.to_string(), Style::new().bold())
+            }
+            ArticleLine::Source(_) | ArticleLine::Context(..) => {
                 wrap(&mut rows, width, "", &row.to_string(), Style::new().dim())
             }
             ArticleLine::Blank => rows.push(Line::default()),
@@ -213,6 +248,7 @@ mod tests {
             language: dfine::Language::English,
             word: "entry".into(),
             sections: vec![Section {
+                personal: None,
                 part: "noun".into(),
                 ipa: None,
                 senses: vec![Sense {

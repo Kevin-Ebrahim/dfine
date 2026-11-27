@@ -1,3 +1,4 @@
+mod definitions;
 mod notebook;
 pub use notebook::{Note, NoteFields, PersonalWord};
 
@@ -5,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use dfine::{Entry, Language, Section, Sense, SensePosition};
+use dfine::{Entry, Language, PersonalSource, Section, Sense, SensePosition};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,8 @@ pub struct Card {
     pub gloss: String,
     pub labels: Vec<String>,
     pub example: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<Box<PersonalSource>>,
 }
 
 impl Card {
@@ -35,6 +38,7 @@ impl Card {
             gloss: sense.gloss.clone(),
             labels: sense.labels.clone(),
             example: sense.example.clone(),
+            personal: section.personal.clone(),
         }
     }
 
@@ -45,6 +49,7 @@ impl Card {
             sections: vec![Section {
                 part: self.part.clone(),
                 ipa: self.ipa.clone(),
+                personal: self.personal.clone(),
                 senses: vec![Sense {
                     gloss: self.gloss.clone(),
                     labels: self.labels.clone(),
@@ -132,6 +137,11 @@ impl Bookmarks {
                 id INTEGER PRIMARY KEY AUTOINCREMENT, word TEXT NOT NULL, sense TEXT,
                 body TEXT NOT NULL, source TEXT NOT NULL, passage TEXT NOT NULL, sentence TEXT NOT NULL,
                 created TEXT NOT NULL DEFAULT (date('now', 'localtime')), revision INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS definitions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, revision INTEGER NOT NULL DEFAULT 0,
+                word TEXT NOT NULL, gloss TEXT NOT NULL, part TEXT NOT NULL, example TEXT NOT NULL,
+                source TEXT NOT NULL, passage TEXT NOT NULL, UNIQUE(word, gloss)
              );"
         )?;
         let result = update(&tx)?;
@@ -203,6 +213,7 @@ mod tests {
             path: tmp.path().join("saved-es.sqlite3"),
         };
         let card = Card {
+            personal: None,
             language: Language::Spanish,
             word: "a caballo".into(),
             part: "adverb".into(),
@@ -236,6 +247,7 @@ mod tests {
         assert!(store.list().unwrap().is_empty());
         assert!(!store.path.exists());
         let mut card = Card {
+            personal: None,
             language: Language::English,
             word: "bass".into(),
             part: "noun".into(),

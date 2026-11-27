@@ -282,6 +282,62 @@ fn capitalization_prefixes_and_suggestions() {
 }
 
 #[test]
+fn personal_phrases_join_search_and_survive_a_new_pack_entry() -> anyhow::Result<()> {
+    use dfine::{DefinitionFields, Language, PersonalDefinition};
+    let tmp = tempdir()?;
+    let path = spanish_sample(tmp.path());
+    let original = fs::read(&path)?;
+    let word = "portón de alambre";
+    let definition = PersonalDefinition {
+        id: 17,
+        revision: 0,
+        word: word.into(),
+        fields: DefinitionFields {
+            gloss: "a gate made of wire".into(),
+            ..Default::default()
+        },
+    };
+    let mut dict = Dictionary::open(&path)?;
+    assert!(dict.exact(word)?.is_none());
+    dict.set_personal_definitions(vec![definition.clone()])?;
+    let hit = dict.exact("¿Porton de alambre?")?.unwrap();
+    assert!(!hit.in_pack());
+    assert_eq!(
+        dict.entry(&hit)?.sections[0].senses[0].gloss,
+        "a gate made of wire"
+    );
+    assert_eq!(
+        dict.headwords("portó", None, 1)?,
+        std::slice::from_ref(&hit)
+    );
+    assert!(dict.headwords("portó", Some(&hit), 1)?.is_empty());
+    assert!(dict.suggestions("portón de alambe", 5)?.contains(&hit));
+    let terms = dict.passage("Llegaron al porton de alambre.")?;
+    assert_eq!(terms.last().unwrap().word.as_ref(), Some(&hit));
+    assert_eq!(fs::read(&path)?, original);
+    drop(dict);
+
+    let source = tmp.path().join("update.jsonl");
+    fs::write(
+        &source,
+        r#"{"word":"portón de alambre","lang_code":"es","pos":"noun","senses":[{"glosses":["wire gate"]}]}"#,
+    )?;
+    dfine::import::build(&source, &path, "new snapshot", Language::Spanish)?;
+    let mut updated = Dictionary::open(&path)?;
+    updated.set_personal_definitions(vec![definition])?;
+    let hits = updated.headwords("portón", None, 10)?;
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].in_pack());
+    let entry = updated.entry(&hits[0])?;
+    assert_eq!(entry.sections.len(), 2);
+    assert_eq!(entry.sections[0].senses[0].gloss, "wire gate");
+    assert_eq!(entry.sections[1].personal.as_ref().unwrap().id, 17);
+    updated.set_personal_definitions(Vec::new())?;
+    assert_eq!(updated.entry(&hits[0])?.sections.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn failed_import_preserves_previous_pack_and_ignores_other_languages() {
     let tmp = tempdir().unwrap();
     let input = tmp.path().join("extract.jsonl");

@@ -29,6 +29,8 @@ To try a lookup before downloading a full dictionary, use the [14-word sample](d
 
 In the search box, press `Alt+L` to switch languages and install Spanish on first use. In an entry, press `p` to listen, `f` to favourite the word or `n` to write a note.
 
+Missing a word? Select **Add** in the search results, type your definition and press `Ctrl+S`. You can then look it up from the browser or the shell.
+
 ## Guides
 
 - [Using the reader](docs/reader.md) covers search, pronunciation and Spanish passages.

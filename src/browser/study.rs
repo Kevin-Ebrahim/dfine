@@ -10,7 +10,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use super::{
     cards::CardList,
     draw_controls,
-    note::{NoteEditor, Outcome},
+    editor::{Editor, Outcome, SavedItem},
     notebook::Notebook,
     quiz::Quiz,
     terminal_session,
@@ -32,7 +32,7 @@ pub(super) struct Study {
     filter: Option<Language>,
     library: Library,
     quiz: Option<Quiz>,
-    editor: Option<NoteEditor>,
+    editor: Option<Editor>,
     status: Option<String>,
 }
 
@@ -111,12 +111,18 @@ impl Study {
                         book.reload(None)?;
                     }
                 }
-                Outcome::Saved(id) => {
+                Outcome::Saved(item) => {
                     self.editor = None;
                     if let Library::Words(book) = &mut self.library {
-                        book.reload(Some(id))?;
+                        book.reload(Some(item))?;
                     }
-                    self.status = Some("Note saved".into());
+                    self.status = Some(
+                        match item {
+                            SavedItem::Note(_) => "Note saved",
+                            SavedItem::Definition(_) => "Definition saved",
+                        }
+                        .into(),
+                    );
                 }
             }
         } else if let Some(quiz) = &mut self.quiz {
@@ -148,8 +154,7 @@ impl Study {
                     KeyCode::Enter => self.start_quiz()?,
                     KeyCode::Char('n') => {
                         if let Some(card) = cards.current() {
-                            self.editor =
-                                Some(NoteEditor::new(card.language, &card.word, Some(card)));
+                            self.editor = Some(Editor::new(card.language, &card.word, Some(card)));
                         }
                     }
                     KeyCode::Delete => {
@@ -177,7 +182,9 @@ impl Study {
         let area = frame.area().inner(Margin::new(1, 0));
         let [content, footer] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
-        if let Some(editor) = &mut self.editor {
+        if let Some(editor) = &mut self.editor
+            && !editor.is_definition()
+        {
             editor.draw(frame, content, footer);
             return;
         }
@@ -227,7 +234,9 @@ impl Study {
                 }
             }
         }
-        if let Some(message) = &self.status {
+        if let Some(editor) = &mut self.editor {
+            editor.draw_popup(frame);
+        } else if let Some(message) = &self.status {
             frame.render_widget(ratatui::widgets::Clear, footer);
             frame.render_widget(
                 Line::styled(message.as_str(), Style::new().yellow()),

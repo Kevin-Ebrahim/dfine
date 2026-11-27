@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
-use dfine::{Entry, Language};
+use dfine::{Entry, Language, PersonalDefinition};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Bookmarks, Card};
@@ -39,6 +39,7 @@ pub struct PersonalWord {
     pub favourite: bool,
     pub senses: Vec<Card>,
     pub notes: Vec<Note>,
+    pub definitions: Vec<PersonalDefinition>,
 }
 
 impl Bookmarks {
@@ -48,6 +49,13 @@ impl Bookmarks {
             return Ok(vec![]);
         };
         let tx = db.transaction()?;
+        for definition in Self::read_definitions(&tx)? {
+            words
+                .entry(definition.word.clone())
+                .or_default()
+                .definitions
+                .push(definition);
+        }
         if tx.table_exists(None, "favourites")? {
             let mut stmt = tx.prepare("SELECT word FROM favourites")?;
             for row in stmt.query_map([], |r| r.get(0))? {
@@ -112,9 +120,10 @@ impl Bookmarks {
             return self.remove_favourite(&entry.word);
         }
         self.write(|db| {
+            let packed: Vec<_> = entry.sections.iter().filter(|s| s.personal.is_none()).collect();
             db.execute(
                 "INSERT INTO favourites (word, sections) VALUES (?1, ?2) ON CONFLICT(word) DO NOTHING",
-                params![entry.word, serde_json::to_string(&entry.sections)?],
+                params![entry.word, serde_json::to_string(&packed)?],
             )?;
             Ok(())
         })
@@ -127,7 +136,11 @@ impl Bookmarks {
         })
     }
 
-    pub fn favourite_entry(&self, word: &str) -> Result<Option<Entry>> {
+    pub fn favourite_entry(
+        &self,
+        word: &str,
+        definitions: &[PersonalDefinition],
+    ) -> Result<Option<Entry>> {
         let Some(db) = self.reader()? else {
             return Ok(None);
         };
@@ -143,10 +156,12 @@ impl Bookmarks {
             .optional()?;
         sections
             .map(|json| {
+                let mut sections: Vec<_> = serde_json::from_str(&json)?;
+                sections.extend(definitions.iter().map(PersonalDefinition::section));
                 Ok(Entry {
                     language: self.language,
                     word: word.to_owned(),
-                    sections: serde_json::from_str(&json)?,
+                    sections,
                 })
             })
             .transpose()
@@ -241,7 +256,7 @@ mod tests {
         store.set_favourite(&word, true)?;
         store.set_favourite(&word, true)?;
         assert_eq!(
-            store.favourite_entry("Polish")?.unwrap().sections[0].senses[0].gloss,
+            store.favourite_entry("Polish", &[])?.unwrap().sections[0].senses[0].gloss,
             "Of Poland."
         );
         let encounter = NoteFields {

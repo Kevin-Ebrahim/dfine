@@ -14,6 +14,7 @@ pub(super) enum Action {
     Stay,
     Close,
     Open(Headword, KeyCode),
+    Add(String),
 }
 
 pub(super) struct Passage {
@@ -72,6 +73,19 @@ impl Passage {
         &self.original
     }
 
+    pub fn refresh(&mut self, dict: &Dictionary) -> Result<()> {
+        if !self.editing {
+            let start = self.selection.selected().map_or(0, |i| self.terms[i].start);
+            self.terms = dict.passage(&self.original)?;
+            let index = self
+                .terms
+                .partition_point(|t| t.start <= start)
+                .saturating_sub(1);
+            self.select(dict, index)?;
+        }
+        Ok(())
+    }
+
     pub fn paste(&mut self, dict: &Dictionary, text: &str) -> Result<()> {
         if self.editing && !self.input.text.is_empty() {
             self.input.paste(text);
@@ -110,12 +124,17 @@ impl Passage {
                 if let Some(word) = &self.terms[i].word {
                     self.playback = Playback::Idle;
                     return Ok(Action::Open(word.clone(), key.code));
+                } else if key.code == KeyCode::Enter {
+                    self.playback = Playback::Idle;
+                    return Ok(Action::Add(self.terms[i].text.clone()));
                 }
             }
             KeyCode::Char('p') if key.kind == KeyEventKind::Press => {
                 let term = &self.terms[i];
                 let spelling = term.word.as_ref().map_or(&term.text, |w| &w.word);
-                self.playback.toggle(dict.language, spelling, None, None);
+                let local = term.word.as_ref().is_some_and(|w| !w.in_pack());
+                self.playback
+                    .toggle(dict.language, spelling, None, local.then_some(&[]));
             }
             _ => {}
         }
@@ -176,19 +195,19 @@ impl Passage {
                 footer,
             );
         } else {
-            draw_controls(
-                frame,
-                footer,
-                &[
-                    ("↑↓", "select"),
+            let mut controls = vec![("↑↓", "select")];
+            if self.preview.is_some() {
+                controls.extend([
                     ("Enter", "read"),
                     ("p", audio),
                     ("s", "save"),
                     ("n", "note"),
-                    ("e", "edit"),
-                    ("Esc", "back"),
-                ],
-            );
+                ]);
+            } else {
+                controls.extend([("Enter", "add word"), ("p", audio)]);
+            }
+            controls.extend([("e", "edit"), ("Esc", "back")]);
+            draw_controls(frame, footer, &controls);
         }
     }
 }

@@ -20,7 +20,7 @@ For scripts, a lookup exits with `0` for a match, `1` for a missing word and `2`
 
 Press `p` or click **Listen** in an entry. If several accents are available, the first plays automatically. Press a number or click a recording to hear another. For a word like *bass*, choose the fish or the instrument first. `Enter` plays or stops your selection. Press `i` for the recording credit. Press `Esc` to go back one level, or click outside the popup to return to the entry.
 
-Searches and previews stay local. Opening an entry checks Wiktionary for recording links when the cached links are missing or out of date. Playing a recording caches the audio for offline use. If no recording is available, dfine uses a local voice. For a specific English pronunciation, try `dfine --say --ipa '/bæs/' bass`.
+Searches and previews stay local. Opening a Wiktionary entry checks for recording links when the cached links are missing or out of date. Playing a recording caches the audio for offline use. Words found only in your notebook use the local voice, as do entries without a recording. For a specific English pronunciation, try `dfine --say --ipa '/bæs/' bass`.
 
 ## Read Spanish
 

@@ -83,6 +83,14 @@ pub(super) struct Lookup {
 }
 
 impl Lookup {
+    pub fn local(language: Language, word: &str) -> Arc<Self> {
+        Arc::new(Self {
+            language,
+            word: word.to_owned(),
+            state: Mutex::new(State::Ready(Arc::default())),
+        })
+    }
+
     fn claim(&self, retry: bool) -> bool {
         let mut state = self.state.lock().unwrap();
         // If preparation just failed, Listen can use the offline voice immediately.

@@ -37,12 +37,67 @@ pub struct Entry {
     pub sections: Vec<Section>,
 }
 
+impl Entry {
+    pub fn has_dictionary_entry(&self) -> bool {
+        self.sections
+            .iter()
+            .any(|section| section.personal.is_none())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DefinitionFields {
+    pub gloss: String,
+    pub part: String,
+    pub example: String,
+    pub source: String,
+    pub passage: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonalDefinition {
+    pub id: i64,
+    pub revision: i64,
+    pub word: String,
+    pub fields: DefinitionFields,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PersonalSource {
+    pub id: i64,
+    pub source: String,
+    pub passage: String,
+}
+
+impl PersonalDefinition {
+    pub fn section(&self) -> Section {
+        let fields = &self.fields;
+        Section {
+            part: fields.part.clone(),
+            ipa: None,
+            personal: Some(Box::new(PersonalSource {
+                id: self.id,
+                source: fields.source.clone(),
+                passage: fields.passage.clone(),
+            })),
+            senses: vec![Sense {
+                gloss: fields.gloss.clone(),
+                labels: Vec::new(),
+                example: (!fields.example.is_empty()).then(|| fields.example.clone()),
+                targets: Vec::new(),
+            }],
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Section {
     pub part: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipa: Option<String>,
     pub senses: Vec<Sense>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<Box<PersonalSource>>,
 }
 
 #[derive(Serialize, Deserialize)]

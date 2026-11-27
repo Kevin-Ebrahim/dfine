@@ -1,4 +1,5 @@
 mod passage;
+mod personal;
 pub use passage::PassageTerm;
 mod reverse;
 mod spanish;
@@ -10,12 +11,18 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
-use crate::{APPLICATION_ID, Entry, FORMAT_VERSION, Language, lookup_key};
+use crate::{APPLICATION_ID, Entry, FORMAT_VERSION, Language, PersonalDefinition, lookup_key};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Headword {
     id: i64,
     pub word: String,
+}
+
+impl Headword {
+    pub fn in_pack(&self) -> bool {
+        self.id > 0
+    }
 }
 
 fn headword(row: &Row<'_>) -> rusqlite::Result<Headword> {
@@ -28,6 +35,7 @@ fn headword(row: &Row<'_>) -> rusqlite::Result<Headword> {
 pub struct Dictionary {
     db: Connection,
     has_accent_index: bool,
+    personal: BTreeMap<String, Vec<PersonalDefinition>>,
     pub language: Language,
     pub snapshot: String,
     pub word_count: i64,
@@ -68,6 +76,7 @@ impl Dictionary {
         Ok(Self {
             db,
             has_accent_index,
+            personal: BTreeMap::new(),
             language,
             snapshot,
             word_count,
@@ -142,9 +151,17 @@ impl Dictionary {
     }
 
     pub fn entry(&self, word: &Headword) -> Result<Entry> {
-        let mut entry = self.raw_entry(word)?;
+        self.complete_entry(self.raw_entry(word)?)
+    }
+
+    fn complete_entry(&self, mut entry: Entry) -> Result<Entry> {
         if self.language == Language::Spanish {
             self.spanish_readings(&mut entry)?;
+        }
+        if let Some(definitions) = self.personal.get(&entry.word) {
+            entry
+                .sections
+                .extend(definitions.iter().map(PersonalDefinition::section));
         }
         Ok(entry)
     }
@@ -156,9 +173,9 @@ impl Dictionary {
         if word.word != hit.word.word {
             return Ok(None);
         }
-        let mut entry = self.raw_entry(&word)?;
+        let raw = self.raw_entry(&word)?;
         let pos = hit.position;
-        let matches = entry.sections.get(pos.section).is_some_and(|section| {
+        let matches = raw.sections.get(pos.section).is_some_and(|section| {
             section.part == hit.part
                 && section
                     .senses
@@ -168,10 +185,7 @@ impl Dictionary {
         if !matches {
             return Ok(None);
         }
-        if self.language == Language::Spanish {
-            self.spanish_readings(&mut entry)?;
-        }
-        Ok(Some(entry))
+        self.complete_entry(raw).map(Some)
     }
 
     fn raw_entry(&self, word: &Headword) -> Result<Entry> {
@@ -183,7 +197,11 @@ impl Dictionary {
         while let Some(row) = rows.next()? {
             sections.push(serde_json::from_str(row.get_ref(0)?.as_str()?)?);
         }
-        ensure!(!sections.is_empty(), "missing entry for {}", word.word);
+        ensure!(
+            !sections.is_empty() || (!word.in_pack() && self.personal.contains_key(&word.word)),
+            "missing entry for {}",
+            word.word
+        );
         Ok(Entry {
             language: self.language,
             word: word.word.clone(),
@@ -197,6 +215,7 @@ impl Dictionary {
         for target in entry
             .sections
             .iter()
+            .filter(|section| section.personal.is_none())
             .flat_map(|section| &section.senses)
             .flat_map(|sense| sense.references())
         {
@@ -223,7 +242,7 @@ impl Dictionary {
                 .db
                 .prepare_cached("SELECT id, word FROM words WHERE id > ?1 ORDER BY id LIMIT ?2")?;
             return Ok(stmt
-                .query_map(params![after.map_or(0, |w| w.id), limit], headword)?
+                .query_map(params![after.map_or(i64::MIN, |w| w.id), limit], headword)?
                 .collect::<rusqlite::Result<_>>()?);
         }
         let exact = if query.ends_with(char::is_whitespace) {
@@ -312,23 +331,24 @@ impl Dictionary {
                 }
             }
         }
-        let variants: Vec<_> = edits.into_iter().collect();
+        let variants: Vec<_> = edits.keys().collect();
         let mut stmt = self.db.prepare_cached(
-            "SELECT w.id, w.word FROM json_each(?1) AS edit
-             CROSS JOIN words AS w ON w.key = json_extract(edit.value, '$[0]')
-             ORDER BY json_extract(edit.value, '$[1]'), (w.word = w.key) = ?3 DESC, w.id LIMIT ?2",
+            "SELECT id, word, key FROM words WHERE key IN (SELECT value FROM json_each(?1))",
         )?;
-        let pool_size = u32::from(limit) * 2;
-        let mut candidates: Vec<_> = stmt
-            .query_map(
-                params![
-                    serde_json::to_string(&variants)?,
-                    pool_size,
-                    query.trim() == key
-                ],
-                headword,
-            )?
+        let mut ranked: Vec<_> = stmt
+            .query_map([serde_json::to_string(&variants)?], |row| {
+                let word = headword(row)?;
+                let spelling = row.get_ref(2)?.as_str()?;
+                let case_mismatch = (word.word == spelling) != (query.trim() == key);
+                Ok(((edits[spelling], case_mismatch, word.id), word))
+            })?
             .collect::<rusqlite::Result<_>>()?;
+        ranked.sort_unstable_by_key(|(rank, _)| *rank);
+        let mut candidates: Vec<_> = ranked
+            .into_iter()
+            .take(usize::from(limit) * 2)
+            .map(|(_, word)| word)
+            .collect();
         if candidates.is_empty() && letters.len() >= 5 {
             candidates = self.nearby_spellings(&key, letters.len())?;
         }
@@ -353,6 +373,7 @@ impl Dictionary {
             let Some(sense) = entry
                 .sections
                 .first()
+                .filter(|section| section.personal.is_none())
                 .and_then(|s| s.senses.first())
                 .filter(|sense| sense.is_misspelling())
             else {

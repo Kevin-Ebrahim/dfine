@@ -6,6 +6,7 @@ use super::{Dictionary, Headword};
 use crate::lookup_key;
 
 pub struct PassageTerm {
+    pub start: usize,
     pub text: String,
     pub word: Option<Headword>,
 }
@@ -64,12 +65,14 @@ impl Dictionary {
             }
             if let Some((next, span, word)) = matched {
                 terms.push(PassageTerm {
+                    start: offset,
                     text: span.into(),
                     word: Some(word),
                 });
                 start = next;
             } else {
                 terms.push(PassageTerm {
+                    start: offset,
                     text: first.into(),
                     word: None,
                 });

@@ -2,17 +2,23 @@ use std::io::Write;
 
 use anyhow::Result;
 use crossterm::event::KeyCode;
-use dfine::Language;
+use dfine::{Language, PersonalDefinition};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::{List, ListState, Paragraph, Wrap};
 
-use super::{cards::split_detail, draw_controls, note::NoteEditor, page::Page};
+use super::{
+    cards::split_detail,
+    draw_controls,
+    editor::{Editor, SavedItem},
+    page::Page,
+};
 use crate::bookmarks::{Bookmarks, Card, Note, PersonalWord};
 
 enum Item<'a> {
+    Definition(&'a PersonalDefinition),
     Note(&'a Note),
     Sense(&'a Card),
     Favourite,
@@ -21,7 +27,12 @@ enum Item<'a> {
 impl Item<'_> {
     fn title(&self) -> String {
         match self {
+            Self::Definition(d) => format!(
+                "My definition  {}",
+                d.fields.gloss.lines().next().unwrap_or_default()
+            ),
             Self::Favourite => "Dictionary entry".into(),
+            Self::Sense(card) if card.personal.is_some() => format!("Saved sense  {}", card.gloss),
             Self::Sense(card) => format!("{}  {}", card.part, card.gloss),
             Self::Note(note) => {
                 let (field, text) = note
@@ -38,6 +49,24 @@ impl Item<'_> {
     fn text(&self) -> String {
         let mut lines = Vec::new();
         let sense = match self {
+            Self::Definition(d) => {
+                let f = &d.fields;
+                lines.push(if f.part.is_empty() {
+                    "My definition".into()
+                } else {
+                    format!("My definition · {}", f.part)
+                });
+                lines.push(f.gloss.clone());
+                if !f.example.is_empty() {
+                    lines.push(format!("“{}”", f.example));
+                }
+                for (label, text) in [("Source", &f.source), ("Passage", &f.passage)] {
+                    if !text.is_empty() {
+                        lines.push(format!("{label}\n{text}"));
+                    }
+                }
+                None
+            }
             Self::Note(note) => {
                 lines.push(note.created.clone());
                 for (label, value) in note.fields.fields() {
@@ -69,9 +98,10 @@ impl Item<'_> {
 
 fn items(record: &PersonalWord) -> impl Iterator<Item = Item<'_>> {
     record
-        .notes
+        .definitions
         .iter()
-        .map(Item::Note)
+        .map(Item::Definition)
+        .chain(record.notes.iter().map(Item::Note))
         .chain(record.senses.iter().map(Item::Sense))
         .chain(record.favourite.then_some(Item::Favourite))
 }
@@ -133,6 +163,12 @@ impl Notebook {
                 words
                     .iter()
                     .position(|(w, data)| w == word && data.language == lang)
+                    .or_else(|| {
+                        let key = dfine::lookup_key(word);
+                        words.iter().position(|(w, data)| {
+                            data.language == lang && dfine::lookup_key(w) == key
+                        })
+                    })
             })
             .or_else(|| (!words.is_empty()).then_some(0));
         Ok(Self {
@@ -148,18 +184,24 @@ impl Notebook {
         self.detail.is_none()
     }
 
-    fn open_detail(&mut self, note_id: Option<i64>, fallback: usize) -> Result<()> {
+    fn open_detail(&mut self, saved: Option<SavedItem>, fallback: usize) -> Result<()> {
         let Some(idx) = self.selection.selected() else {
             return Ok(());
         };
         let (word, record) = &self.words[idx];
-        let index = note_id
-            .and_then(|id| record.notes.iter().position(|n| n.id == id))
+        let index = saved
+            .and_then(|saved| {
+                items(record).position(|item| match (saved, item) {
+                    (SavedItem::Note(id), Item::Note(n)) => n.id == id,
+                    (SavedItem::Definition(id), Item::Definition(d)) => d.id == id,
+                    _ => false,
+                })
+            })
             .unwrap_or(fallback)
             .min(items(record).count().saturating_sub(1));
         let entry = if record.favourite {
             Bookmarks::locate(record.language)?
-                .favourite_entry(word)?
+                .favourite_entry(word, &record.definitions)?
                 .map(|e| Page::new(e, true))
         } else {
             None
@@ -180,20 +222,20 @@ impl Notebook {
             .map(|i| (self.words[i].1.language, self.words[i].0.as_str()))
     }
 
-    pub fn reload(&mut self, note_id: Option<i64>) -> Result<()> {
+    pub fn reload(&mut self, saved: Option<SavedItem>) -> Result<()> {
         let selected = self.selected_word();
         let detail_index = self.detail.as_ref().and_then(|d| d.selection.selected());
         let mut next = Self::open(self.filter, selected, self.favourites_only)?;
         if let Some(index) = detail_index
             && selected == next.selected_word()
         {
-            next.open_detail(note_id, index)?;
+            next.open_detail(saved, index)?;
         }
         *self = next;
         Ok(())
     }
 
-    pub fn key(&mut self, key: KeyCode) -> Result<Option<NoteEditor>> {
+    pub fn key(&mut self, key: KeyCode) -> Result<Option<Editor>> {
         if key == KeyCode::Char('f') && self.is_index() {
             *self = Self::open(self.filter, self.selected_word(), !self.favourites_only)?;
             return Ok(None);
@@ -206,7 +248,7 @@ impl Notebook {
             match key {
                 KeyCode::Enter => self.open_detail(None, 0)?,
                 KeyCode::Char('n') => {
-                    return Ok(Some(NoteEditor::new(record.language, word, None)));
+                    return Ok(Some(Editor::new(record.language, word, None)));
                 }
                 _ => move_list(&mut self.selection, key, self.words.len()),
             }
@@ -221,6 +263,7 @@ impl Notebook {
             if key == KeyCode::Char('y') {
                 let store = Bookmarks::locate(record.language)?;
                 match item {
+                    Item::Definition(definition) => store.remove_definition(definition)?,
                     Item::Note(note) => store.remove_note(note)?,
                     Item::Sense(card) => store.remove(card)?,
                     Item::Favourite => store.remove_favourite(word)?,
@@ -236,12 +279,14 @@ impl Notebook {
                     Item::Sense(card) => Some(card),
                     _ => None,
                 };
-                return Ok(Some(NoteEditor::new(record.language, word, sense)));
+                return Ok(Some(Editor::new(record.language, word, sense)));
             }
             KeyCode::Char('e') => {
-                if let Item::Note(note) = item {
-                    return Ok(Some(NoteEditor::edit(record.language, word, note)));
-                }
+                return Ok(match item {
+                    Item::Definition(d) => Some(Editor::edit_definition(record.language, d)),
+                    Item::Note(note) => Some(Editor::edit(record.language, word, note)),
+                    _ => None,
+                });
             }
             KeyCode::Delete => detail.confirming = true,
             KeyCode::PageDown | KeyCode::PageUp => {
@@ -296,7 +341,7 @@ impl Notebook {
                 .selection
                 .selected()
                 .and_then(|i| items(record).nth(i));
-            let is_note = matches!(selected, Some(Item::Note(_)));
+            let editable = matches!(selected, Some(Item::Note(_) | Item::Definition(_)));
             detail.height = usize::from(preview.height);
             if let Some(item) = &selected {
                 if matches!(item, Item::Favourite) {
@@ -318,6 +363,7 @@ impl Notebook {
             }
             if detail.confirming {
                 let label = match selected {
+                    Some(Item::Definition(_)) => "definition",
                     Some(Item::Note(_)) => "note",
                     Some(Item::Sense(_)) => "saved sense",
                     _ => "favourite",
@@ -331,7 +377,7 @@ impl Notebook {
                 );
             } else {
                 let mut controls = vec![("n", "note")];
-                if is_note {
+                if editable {
                     controls.push(("e", "edit"));
                 }
                 controls.extend([
@@ -388,7 +434,11 @@ impl Notebook {
             ));
             line.push_span(language_suffix(record.language));
             let mut counts = Vec::new();
-            for (n, label) in [(record.notes.len(), "note"), (record.senses.len(), "sense")] {
+            for (n, label) in [
+                (record.definitions.len(), "definition"),
+                (record.notes.len(), "note"),
+                (record.senses.len(), "sense"),
+            ] {
                 if n != 0 {
                     counts.push(format!("{n} {label}{}", if n == 1 { "" } else { "s" }));
                 }

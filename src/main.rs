@@ -134,18 +134,35 @@ fn run(args: Args) -> Result<ExitCode> {
         let clips = if let Some(clips) = selection {
             clips
         } else {
-            if !args.audio_selection
-                && let Ok(path) = storage::locate(args.dictionary, lang)
-                && let Ok(dict) = Dictionary::open_for(&path, lang)
-                && let Ok(Some(hit)) = dict.exact(word)
+            let mut local = false;
+            let definitions = bookmarks::Bookmarks::definitions(lang)?;
+            if let Ok(path) = storage::locate(args.dictionary, lang)
+                && let Ok(mut dict) = Dictionary::open_for(&path, lang)
             {
-                spelling = hit.word;
+                dict.set_personal_definitions(definitions)?;
+                if let Some(hit) = dict.exact(word)? {
+                    local = !hit.in_pack();
+                    spelling = hit.word;
+                }
+            } else {
+                let key = dfine::lookup_key(word);
+                if let Some(found) = definitions
+                    .into_iter()
+                    .find(|d| dfine::lookup_key(&d.word) == key)
+                {
+                    local = true;
+                    spelling = found.word;
+                }
             }
-            let recordings =
-                speech::recordings::discover(lang, &spelling, |_| {}).unwrap_or_default();
-            match &args.ipa {
-                Some(ipa) => recordings.for_english_ipa(ipa),
-                None => recordings.for_word(lang),
+            if local {
+                Vec::new()
+            } else {
+                let recordings =
+                    speech::recordings::discover(lang, &spelling, |_| {}).unwrap_or_default();
+                match &args.ipa {
+                    Some(ipa) => recordings.for_english_ipa(ipa),
+                    None => recordings.for_word(lang),
+                }
             }
         };
         if let Some(notice) = speech::say(lang, &spelling, args.ipa.as_deref(), &clips)? {
@@ -172,7 +189,10 @@ fn run(args: Args) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let path = storage::locate(args.dictionary, lang)?;
-    let dict = Dictionary::open_for(&path, lang)?;
+    let mut dict = Dictionary::open_for(&path, lang)?;
+    if !args.info && !args.reverse {
+        bookmarks::Bookmarks::load_definitions(&mut dict)?;
+    }
     if args.line {
         let mut out = io::BufWriter::new(io::stdout().lock());
         for term in dict.passage(&term)? {
@@ -245,6 +265,7 @@ fn run(args: Args) -> Result<ExitCode> {
             let names: Vec<_> = matches.iter().map(|word| word.word.as_str()).collect();
             writeln!(err, "Did you mean {}?", names.join(", "))?;
         }
+        writeln!(err, "Open this lookup with -i to add a definition.")?;
         return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)

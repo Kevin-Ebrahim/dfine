@@ -70,6 +70,8 @@ impl CardList {
                 Span::styled(
                     if show_word {
                         c.word.as_str()
+                    } else if c.personal.is_some() {
+                        "My definition"
                     } else {
                         c.part.as_str()
                     },

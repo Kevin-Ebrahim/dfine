@@ -130,7 +130,15 @@ impl Record {
             .map(|ipa| clean(&ipa))
             .find(|s| !s.is_empty());
         let part = clean(part_name(&self.pos));
-        Some((word, Section { part, ipa, senses }))
+        Some((
+            word,
+            Section {
+                part,
+                ipa,
+                senses,
+                personal: None,
+            },
+        ))
     }
 }
 
